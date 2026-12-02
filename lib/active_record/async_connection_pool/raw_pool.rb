@@ -77,12 +77,13 @@ module ActiveRecord
       #
       #: (RawEntry entry) -> void
       def remove(entry)
-        @mutex.synchronize do
-          @busy.delete(entry)
-          @idle.delete(entry)
+        tracked = @mutex.synchronize do
+          next false unless @busy.delete(entry) || @idle.delete(entry)
+
           @reserved += 1
+          true
         end
-        close_and_release(entry)
+        close_and_release(entry) if tracked
       end
 
       # Closes idle entries past `idle_timeout`, retires those older than `max_age`, and closes those that fail
@@ -151,7 +152,7 @@ module ActiveRecord
         started = now
         payload = { wait_time: 0.0 }
         ActiveSupport::Notifications.instrument(NOTIFICATION, payload) do
-          result = waiter.pop(timeout:)
+          result = pop_or_abandon(waiter, timeout)
           result = abandon(waiter) if result.nil?
           payload[:wait_time] = now - started
           next result if result
@@ -160,6 +161,22 @@ module ActiveRecord
                 "could not obtain a raw connection within #{timeout} seconds " \
                 "(waited #{payload[:wait_time].round(3)} seconds); all #{size} raw connections are in use"
         end
+      end
+
+      # Pops the hand-off. If interrupted (task stop, Timeout, Thread#raise), leaves the queue and returns anything
+      # already handed over to the pool so it is not lost.
+      #
+      #: (Thread::Queue waiter, Numeric? timeout) -> untyped
+      def pop_or_abandon(waiter, timeout)
+        waiter.pop(timeout:)
+      rescue Exception # rubocop:disable Lint/RescueException
+        handed = abandon(waiter)
+        if handed.equal?(SLOT)
+          release_slot
+        elsif handed
+          checkin(handed)
+        end
+        raise
       end
 
       # Stops waiting after a timeout. Returns what was handed over in the meantime, if anything.

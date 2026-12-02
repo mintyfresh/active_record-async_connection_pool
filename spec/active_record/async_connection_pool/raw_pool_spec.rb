@@ -152,6 +152,31 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
     expect(pool.stat.values_at(:busy, :idle)).to eq(got ? [2, 0] : [1, 1])
   end
 
+  it 'does not lose the entry when a waiting fiber is stopped' do
+    entry = checkout(0.1)
+    other = checkout
+    Async do |task|
+      waiter = task.async { checkout(5) }
+      task.yield
+      expect(pool.stat[:waiting]).to eq(1)
+      waiter.stop
+      pool.checkin(entry)
+    end
+    expect(pool.stat).to include(busy: 1, idle: 1, waiting: 0)
+    expect(other).not_to be_nil
+  end
+
+  it 'does not exceed size on double remove with a waiter queued' do
+    first = checkout
+    checkout
+    pool.remove(first)
+    pool.remove(first)
+    expect(handler.closed).to eq([first.raw])
+    expect(pool.stat).to include(busy: 1)
+    checkout
+    expect { checkout(0.02) }.to raise_error(ActiveRecord::ConnectionTimeoutError)
+  end
+
   it 'closes tainted entries on checkin instead of reusing them' do
     entry = checkout
     entry.taint!
