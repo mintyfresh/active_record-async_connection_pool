@@ -9,15 +9,17 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
   let(:handler) do
     Class.new do
       attr_reader :closed
-      attr_accessor :healthy
+      attr_accessor :healthy, :expirable
 
       def initialize
         @closed = []
         @healthy = true
+        @expirable = true
       end
 
       def close(raw) = @closed << raw
       def healthy?(_raw) = healthy
+      def expirable?(_entry) = expirable
     end.new
   end
   let(:size) { 2 }
@@ -205,6 +207,19 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
       pool.checkin(entry)
       sleep 0.03
       pool.maintain(idle_timeout: nil, max_age: 0.01, keepalive: nil)
+      expect(handler.closed).to eq([entry.raw])
+    end
+
+    it 'keeps entries the handler finds not expirable past idle_timeout and max_age, but still checks health' do
+      entry = checkout
+      pool.checkin(entry)
+      handler.expirable = false
+      sleep 0.03
+      pool.maintain(idle_timeout: 0.01, max_age: 0.01, keepalive: nil)
+      expect(handler.closed).to be_empty
+      expect(pool.stat[:idle]).to eq(1)
+      handler.healthy = false
+      pool.maintain(idle_timeout: 0.01, max_age: 0.01, keepalive: 0.01)
       expect(handler.closed).to eq([entry.raw])
     end
 

@@ -104,6 +104,13 @@ module ActiveRecord
         raise NotImplementedError, "#{self.class.name}#close"
       end
 
+      # Whether the raw pool may close the idle entry for `idle_timeout` or `max_age`. Health checks apply regardless.
+      #
+      #: (RawEntry _entry) -> bool
+      def expirable?(_entry)
+        true
+      end
+
       #: (untyped _raw) -> bool
       def healthy?(_raw)
         raise NotImplementedError, "#{self.class.name}#healthy?"

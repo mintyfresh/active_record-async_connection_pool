@@ -323,6 +323,47 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
           expect(raw_pool.stat).to include(connections: 1, idle: 1)
           expect(pool.lease_connection.select_values('SELECT c FROM kept')).to eq([42])
         end
+
+        it 'is closed when it cannot be rolled back, rather than leak uncommitted writes', :aggregate_failures do
+          conn = lease_with_data
+          conn.pin do
+            raw = conn.raw_connection
+            allow(raw).to receive(:rollback).and_raise(SQLite3::BusyException)
+            raw.execute('BEGIN')
+            raw.execute('INSERT INTO kept VALUES (1)')
+          end
+          pool.release_connection
+
+          expect(raw_pool.stat).to include(connections: 0)
+        end
+      end
+
+      describe 'pool maintenance' do
+        before(:each) do
+          conn = pool.lease_connection
+          conn.execute('CREATE TABLE kept (c)')
+          conn.execute('INSERT INTO kept VALUES (42)')
+          sleep(0.03)
+        end
+
+        it 'does not flush the raw connection past idle_timeout' do
+          pool.flush(0.01)
+
+          expect(pool.lease_connection.select_value('SELECT c FROM kept')).to eq(42)
+        end
+
+        it 'does not retire the raw connection past max_age' do
+          pool.retire_old_connections(0.01)
+
+          expect(pool.lease_connection.select_value('SELECT c FROM kept')).to eq(42)
+        end
+
+        it 'still closes a raw connection that fails its health check' do
+          allow(raw_pool.handler).to receive(:healthy?).and_return(false)
+          pool.keep_alive(0.01)
+
+          expect(raw_pool.stat).to include(connections: 0)
+        end
       end
     end
   end

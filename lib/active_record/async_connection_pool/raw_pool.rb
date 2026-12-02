@@ -96,8 +96,9 @@ module ActiveRecord
         close_and_release(entry) if tracked
       end
 
-      # Closes idle entries past `idle_timeout`, retires those older than `max_age`, and closes those that fail
-      # `healthy?` after sitting unused for longer than `keepalive`. Busy entries are never touched.
+      # Closes idle entries past `idle_timeout`, retires those older than `max_age` (both only if the handler finds
+      # them `expirable?`), and closes those that fail `healthy?` after sitting unused for longer than `keepalive`.
+      # Busy entries are never touched.
       #
       #: (idle_timeout: Numeric?, max_age: Numeric?, keepalive: Numeric?) -> void
       def maintain(idle_timeout:, max_age:, keepalive:)
@@ -175,7 +176,8 @@ module ActiveRecord
         @mutex.synchronize do
           t = now
           expired, rest = @idle.partition do |e|
-            (idle_timeout && t - e.last_used_at > idle_timeout) || (max_age && t - e.created_at > max_age)
+            ((idle_timeout && t - e.last_used_at > idle_timeout) || (max_age && t - e.created_at > max_age)) &&
+              @handler.expirable?(e)
           end
           checks = keepalive ? rest.select { |e| t - e.last_used_at > keepalive } : []
           @idle -= expired + checks

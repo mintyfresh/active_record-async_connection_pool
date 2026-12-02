@@ -127,14 +127,20 @@ module ActiveRecord
           true
         end
 
-        # The raw connection to a private in-memory database is kept unless it is closed.
+        # A raw connection still in a transaction after `release` tried to roll it back is broken, so it is closed
+        # even on a private in-memory database: the next fiber would see its uncommitted writes.
         #
         #: (RawEntry entry) -> bool
         def clean?(entry)
-          raw = entry.raw
-          return !raw.closed? if private_memory_database?
+          !entry.raw.closed? && !entry.raw.transaction_active?
+        end
 
-          !raw.closed? && !raw.transaction_active?
+        # The raw connection to a private in-memory database holds the database, so idle and age limits never close
+        # it. Health checks still do.
+        #
+        #: (RawEntry _entry) -> bool
+        def expirable?(_entry)
+          !private_memory_database?
         end
 
         #: (untyped raw) -> void
