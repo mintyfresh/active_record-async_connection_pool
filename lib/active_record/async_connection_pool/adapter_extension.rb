@@ -248,7 +248,7 @@ module ActiveRecord
 
       # Every statement passes here, attached, before it reaches the driver.
       #
-      #: (untyped raw_connection, String sql, *untyped, **untyped) -> untyped
+      #: (untyped raw_connection, untyped sql, *untyped, **untyped) -> untyped
       def perform_query(raw_connection, sql, *, **)
         async_detect_session_state(sql) if @async_entry && !@async_detection_disabled
         super

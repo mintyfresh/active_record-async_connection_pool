@@ -142,6 +142,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
       end
     end
 
+    describe 'SQL that is not a string' do
+      it 'fails in the driver, as without a raw pool' do
+        expect { pool.lease_connection.execute(nil) }
+          .to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(TypeError) }
+      end
+    end
+
     describe 'a raw connection removed in a transaction' do
       let(:raw_pool_config) { super().merge(timeout: 100) }
 

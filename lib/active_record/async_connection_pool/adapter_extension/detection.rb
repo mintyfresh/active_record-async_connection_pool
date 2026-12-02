@@ -11,10 +11,12 @@ module ActiveRecord
       private
 
         # SQL not valid in its encoding still goes to the driver, so it is checked with the invalid bytes replaced,
-        # rather than raising from the pattern match.
+        # rather than raising from the pattern match. SQL that is not a string is left for the driver to reject.
         #
-        #: (String sql) -> void
+        #: (untyped sql) -> void
         def async_detect_session_state(sql)
+          return unless sql.is_a?(String)
+
           sql = sql.scrub unless sql.valid_encoding?
           handler = async_raw_pool.handler
           return unless handler.session_state_statement?(sql)
