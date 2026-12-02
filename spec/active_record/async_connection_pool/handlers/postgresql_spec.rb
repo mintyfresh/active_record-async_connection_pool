@@ -165,7 +165,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       # A schema change from another process does not bump the statement generation, so a cached plan can go stale
       # and the stale-plan handling ActiveRecord applies must still work on pooled raw connections.
       context 'when another process changes the table' do
-        let(:outside) { PG.connect(ENV.fetch('DATABASE_URL')) }
+        let(:outside) do
+          config = ActiveRecord::Base.connection_pool.db_config.configuration_hash
+          PG.connect(host: config[:host], port: config[:port], user: config[:username], password: config[:password],
+                     dbname: config[:database])
+        end
 
         def change_widgets = outside.exec('ALTER TABLE widgets ADD COLUMN stale_plan_spec integer')
 

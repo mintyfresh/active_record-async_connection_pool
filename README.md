@@ -58,12 +58,12 @@ Without `raw_pool: true` a database behaves exactly as stock ActiveRecord.
 
 These keys go in the database's `database.yml` entry:
 
-| Key                   | Default                                                  | Meaning                                                 |
-|-----------------------|----------------------------------------------------------|---------------------------------------------------------|
-| `raw_pool`            | off                                                      | Enables the gem for this database                       |
-| `max_raw_connections` | 5                                                        | Physical connections the raw pool opens at most         |
-| `session_state`       | `ActiveRecord::AsyncConnectionPool.session_state` (`:pin`) | `:pin` or `:raise`, see [Session state](#session-state) |
-| `reset_on_checkin`    | `ActiveRecord::AsyncConnectionPool.reset_on_checkin` (`false`) | Reset every raw connection when it returns to the pool |
+| Key                   | Default                                                        | Meaning                                                 |
+|-----------------------|----------------------------------------------------------------|---------------------------------------------------------|
+| `raw_pool`            | off                                                            | Enables the gem for this database                       |
+| `max_raw_connections` | 5                                                              | Physical connections the raw pool opens at most         |
+| `session_state`       | `ActiveRecord::AsyncConnectionPool.session_state` (`:pin`)     | `:pin` or `:raise`, see [Session state](#session-state) |
+| `reset_on_checkin`    | `ActiveRecord::AsyncConnectionPool.reset_on_checkin` (`false`) | Reset every raw connection when it returns to the pool  |
 
 The adapter pool, which limits fibers holding an adapter, is sized by `max_connections` (or `pool`) when set. When
 neither is set it is raised to 1024, since the raw pool is what limits real connections.
@@ -170,7 +170,7 @@ PostgreSQL:
 - `SET` (but not `SET LOCAL`, `SET TRANSACTION`, `SET CONSTRAINTS`), `RESET`, `set_config(..., false)` (anything but a
   literal `true` third argument)
 - `LISTEN`, `PREPARE` (but not `PREPARE TRANSACTION`), `LOAD`
-- `CREATE TEMP TABLE` and `SELECT ... INTO TEMP` unless `ON COMMIT DROP`
+- `CREATE TEMP` objects (a table with `ON COMMIT DROP` is not state) and `SELECT/WITH ... INTO TEMP`
 - `DECLARE ... WITH HOLD`
 - `pg_advisory_lock`, `pg_advisory_lock_shared` and the `pg_try_` forms (not the transaction-scoped `xact` forms)
 - `DO` and `CALL`, whatever they contain
@@ -220,13 +220,13 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
 
 Instrumented with `ActiveSupport::Notifications`:
 
-| Name                                                | Payload                      | When                                              |
-|-----------------------------------------------------|------------------------------|---------------------------------------------------|
-| `attach.active_record_async_connection_pool`        | `connection`                 | An adapter attaches a raw connection (a block)    |
-| `detach.active_record_async_connection_pool`        | `connection`, `closed`       | An adapter gives it back; `closed` if it was closed instead of returned |
-| `pin.active_record_async_connection_pool`           | `reason`                     | A pin starts (a block for `pin { }`)              |
-| `wait.active_record_async_connection_pool`          | `wait_time`                  | A fiber waits for a raw connection (a block)      |
-| `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`)     | A statement was pinned under `session_state: :pin` |
+| Name                                                | Payload                  | When                                                             |
+|-----------------------------------------------------|--------------------------|------------------------------------------------------------------|
+| `attach.active_record_async_connection_pool`        | `connection`             | An adapter attaches a raw connection (a block)                   |
+| `detach.active_record_async_connection_pool`        | `connection`, `closed`   | An adapter gives it back; `closed` if closed instead of returned |
+| `pin.active_record_async_connection_pool`           | `reason`                 | A pin starts (a block for `pin { }`)                             |
+| `wait.active_record_async_connection_pool`          | `wait_time`              | A fiber waits for a raw connection (a block)                     |
+| `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`) | A statement was pinned under `session_state: :pin`               |
 
 `reason` is `:explicit` for `pin { }`, and for lease pins `:session_state`, `:raw_connection`, `:advisory_lock`,
 `:pin_connection` (a pinned connection, as in transactional tests) or `:preconnect`.
@@ -256,14 +256,14 @@ ActiveRecord::Base.connection_pool.stat[:raw]
 
 ActiveRecord's pool maintenance applies to the raw connections as well:
 
-| ActiveRecord                       | Raw pool                                                                              |
-|------------------------------------|---------------------------------------------------------------------------------------|
-| `idle_timeout` (`flush`)           | closes idle raw connections unused for longer                                         |
-| `max_age` (`retire_old_connections`) | retires idle raw connections older than that                                        |
-| `keepalive` (`keep_alive`)         | health checks idle raw connections unused for longer, closing unhealthy ones          |
-| `min_connections` (`preconnect`)   | opens raw connections up to the minimum, no further than `max_raw_connections`        |
-| `recycle!`                         | marks the raw connections for replacement                                             |
-| `disconnect`, `discard!` (fork)    | closes the raw connections, or drops them without closing after fork                  |
+| ActiveRecord                         | Raw pool                                                                       |
+|--------------------------------------|--------------------------------------------------------------------------------|
+| `idle_timeout` (`flush`)             | closes idle raw connections unused for longer                                  |
+| `max_age` (`retire_old_connections`) | retires idle raw connections older than that                                   |
+| `keepalive` (`keep_alive`)           | health checks idle raw connections unused for longer, closing unhealthy ones   |
+| `min_connections` (`preconnect`)     | opens raw connections up to the minimum, no further than `max_raw_connections` |
+| `recycle!`                           | marks the raw connections for replacement                                      |
+| `disconnect`, `discard!` (fork)      | closes the raw connections, or drops them without closing after fork           |
 
 A private in-memory SQLite database's only connection is never closed by `idle_timeout` or `max_age`. Busy raw
 connections are never touched.
@@ -282,9 +282,9 @@ The specs run against a dummy Rails application in `spec/dummy`. The adapter is 
 `DATABASE_PASSWORD`:
 
 ```bash
-$ DATABASE_ADAPTER=postgresql DATABASE_HOST=127.0.0.1 DATABASE_PORT=5435 \
+$ DATABASE_ADAPTER=postgresql DATABASE=async_connection_pool_test DATABASE_HOST=127.0.0.1 DATABASE_PORT=5435 \
     DATABASE_USERNAME=async_connection_pool DATABASE_PASSWORD=async_connection_pool bin/rspec
-$ DATABASE_ADAPTER=trilogy DATABASE_HOST=127.0.0.1 DATABASE_PORT=3307 \
+$ DATABASE_ADAPTER=trilogy DATABASE=async_connection_pool_test DATABASE_HOST=127.0.0.1 DATABASE_PORT=3307 \
     DATABASE_USERNAME=async_connection_pool DATABASE_PASSWORD=async_connection_pool bin/rspec
 ```
 
