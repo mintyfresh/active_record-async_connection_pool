@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# A GraphQL endpoint as an app would write it. /graphql runs PlainSchema (resolvers query directly, one after
-# another); /graphql_dataloader runs DataloaderSchema (graphql-ruby's AsyncDataloader, sources in child fibers).
+# A GraphQL endpoint as an app would write it. POST /graphql/plain runs PlainSchema (resolvers query directly, one
+# after another); POST /graphql/dataloader runs DataloaderSchema (graphql-ruby's AsyncDataloader, child fibers).
 class GraphqlController < ApplicationController
   SCHEMAS = { 'plain' => PlainSchema, 'dataloader' => DataloaderSchema }.freeze
 

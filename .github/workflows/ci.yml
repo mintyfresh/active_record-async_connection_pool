@@ -327,4 +327,4 @@ jobs:
         run: bin/rspec spec/falcon
       - name: Falcon server log
         if: failure()
-        run: tail -n 200 tmp/falcon_server.log
+        run: tail -n 200 tmp/falcon_server.log tmp/falcon_queries_server.log

@@ -10,8 +10,10 @@ module FalconQueries
   POSTS = 50
   RAW_CONNECTIONS = 10
   LOOKUPS = 20
-  # Generous for a loaded CI runner, yet far below what a stalled reactor would show (a query takes 200ms).
-  PING_P95_LIMIT = 0.05
+  # Generous for a loaded CI runner (few vCPUs that also host the database, and only ~36 pings in the shortest burst),
+  # yet about half of what a stalled reactor shows (190-400ms with a query blocking the thread).
+  PING_P95_LIMIT = QUERY_SECONDS / 2
+  PING_MEDIAN_LIMIT = 0.05
   WALL_SLACK = 1.0
   SKIP = if ENV.fetch('DATABASE_ADAPTER', 'sqlite3') == 'sqlite3'
            'SQLite queries run in-process and block the thread (see README), so they cannot overlap or yield'
@@ -68,10 +70,12 @@ RSpec.describe 'Falcon app server: slow queries and GraphQL', :falcon do # ruboc
   shared_examples 'a reactor that keeps serving' do
     it 'keeps answering /ping quickly while the queries run' do
       expect(result.pings.size).to be >= 10
+      expect(result.ping_median).to be < FalconQueries::PING_MEDIAN_LIMIT
       expect(result.ping_p95).to be < FalconQueries::PING_P95_LIMIT
     end
 
     it 'never opens more physical connections than the raw pool allows' do
+      expect(result.connections).not_to be_empty, 'the connection sampler recorded no samples'
       expect(result.peak_connections).to be_between(1, raw_connections)
     end
 

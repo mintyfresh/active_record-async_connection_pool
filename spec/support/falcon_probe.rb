@@ -15,6 +15,10 @@ class FalconProbe
   Response = Struct.new(:status, :headers, :body, :duration)
 
   Result = Struct.new(:responses, :wall, :pings, :connections, :stats, :final_stats, keyword_init: true) do
+    def ping_median
+      pings.sort[(pings.size - 1) / 2]
+    end
+
     def ping_p95
       sorted = pings.sort
       sorted[((sorted.size - 1) * 0.95).ceil]
@@ -29,10 +33,10 @@ class FalconProbe
     end
 
     def summary
-      format('wall %<wall>.3fs, ping p95 %<p95>.1fms (max %<max>.1fms, n=%<n>d), peak connections %<peak>s, ' \
-             'peak raw waiting %<waiting>s, adapters %<adapters>s',
-             wall:, p95: ping_p95 * 1000, max: pings.max * 1000, n: pings.size, peak: peak_connections.inspect,
-             waiting: peak_raw_waiting, adapters: final_stats[:connections])
+      format('wall %<wall>.3fs, ping median %<median>.1fms, p95 %<p95>.1fms (max %<max>.1fms, n=%<n>d), ' \
+             'peak connections %<peak>s, peak raw waiting %<waiting>s, adapters %<adapters>s',
+             wall:, median: ping_median * 1000, p95: ping_p95 * 1000, max: pings.max * 1000, n: pings.size,
+             peak: peak_connections.inspect, waiting: peak_raw_waiting, adapters: final_stats[:connections])
     end
   end
 
