@@ -10,14 +10,17 @@ module ActiveRecord
       module Detection
       private
 
-        # SQL not valid in its encoding still goes to the driver, so it is checked with the invalid bytes replaced,
-        # rather than raising from the pattern match. SQL that is not a string is left for the driver to reject.
+        # The patterns are UTF-8, but SQL in another encoding (often binary) or not valid in its own still goes to the
+        # driver, so it is read as UTF-8 with invalid bytes replaced, rather than raising from the pattern match. SQL
+        # that is not a string is left for the driver to reject.
         #
         #: (untyped sql) -> void
         def async_detect_session_state(sql)
           return unless sql.is_a?(String)
 
-          sql = sql.scrub unless sql.valid_encoding?
+          unless sql.encoding == Encoding::UTF_8 && sql.valid_encoding?
+            sql = sql.dup.force_encoding(Encoding::UTF_8).scrub
+          end
           handler = async_raw_pool.handler
           return unless handler.session_state_statement?(sql)
 

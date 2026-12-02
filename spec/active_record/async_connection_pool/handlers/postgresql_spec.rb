@@ -110,6 +110,20 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       conn.exec_query("SELECT * FROM widgets WHERE #{column} = $1", 'SQL', [1], prepare: true)
     end
 
+    # Binary strings with bytes above ASCII, as from a driver or a serialized value, reach the driver as they are.
+    describe 'SQL in a binary string' do
+      it 'runs' do
+        expect(a.exec_update("UPDATE widgets SET name = 'é' WHERE id = -1".b)).to eq(0)
+      end
+
+      it 'is still checked for session state', :aggregate_failures do
+        a.execute("SET application_name = 'é'".b)
+
+        expect(a).to be_pinned
+        expect(entry_of(a).tainted).to be(true)
+      end
+    end
+
     describe 'prepared statements' do
       it 'shares one statement pool per raw connection', :aggregate_failures do
         expect { a.select_all(Widget.where(id: 1).arel) }.not_to raise_error
