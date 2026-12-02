@@ -56,6 +56,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
       'SET/* c */@x = 1',
       'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
       'SET autocommit = 0',
+      'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+      'set transaction read only',
+      'CALL p(@x)',
+      'CALL p()',
+      'call db.p',
       "SELECT GET_LOCK('x', 0)",
       "SELECT get_lock ('x', 0) AS locked",
       "SELECT * FROM jobs WHERE GET_LOCK(CONCAT('job', id), 0) LIMIT 1",
@@ -78,10 +83,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
     end
 
     [
-      'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
-      'set transaction read only',
       'SELECT @@SESSION.sql_mode',
       'SELECT @x',
+      "INSERT INTO t VALUES ('CALL p(@x)')",
+      'SELECT recall FROM t',
       'SELECT @@FOREIGN_KEY_CHECKS',
       "SELECT RELEASE_LOCK('x')",
       "SELECT IS_USED_LOCK('x')",
@@ -132,11 +137,45 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
     end
 
     describe 'SET TRANSACTION' do
-      it 'neither pins nor taints', :aggregate_failures do
+      after(:each) { ActiveRecord::Base.connection.execute('DELETE FROM widgets') }
+
+      it 'neither pins nor taints through transaction(isolation:)', :aggregate_failures do
         a.transaction(isolation: :read_committed) { a.select_value('SELECT 1') }
 
         expect(a).not_to be_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
+      end
+
+      it 'closes the raw connection when BEGIN fails after it', :aggregate_failures do
+        allow(a).to receive(:internal_execute).and_wrap_original do |original, sql, *args, **kwargs|
+          raise ActiveRecord::StatementInvalid, 'BEGIN failed' if sql == 'BEGIN'
+
+          original.call(sql, *args, **kwargs)
+        end
+
+        expect { a.transaction(isolation: :read_committed) { a.select_value('SELECT 1') } }
+          .to raise_error(ActiveRecord::StatementInvalid, /BEGIN failed/)
+        expect(raw_pool.stat[:connections]).to eq(0)
+      end
+
+      # The characteristics apply to the session's next transaction, whichever fiber starts it.
+      it 'does not make the next lease’s transaction read only' do
+        pool.lease_connection.execute('SET TRANSACTION READ ONLY')
+        pool.release_connection
+
+        expect { b.transaction { b.execute("INSERT INTO widgets (name) VALUES ('after')") } }.not_to raise_error
+      end
+
+      it 'does not give the next lease’s transaction dirty reads' do
+        pool.lease_connection.execute('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED')
+        pool.release_connection
+        outside = ActiveRecord::Base.connection
+        outside.begin_db_transaction
+        outside.execute("INSERT INTO widgets (name) VALUES ('uncommitted')")
+
+        expect(b.transaction { b.select_value('SELECT count(*) FROM widgets') }).to eq(0)
+      ensure
+        outside&.rollback_db_transaction
       end
     end
 

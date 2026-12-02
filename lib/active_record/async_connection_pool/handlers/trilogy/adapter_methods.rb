@@ -79,6 +79,22 @@ module ActiveRecord
             end
           end
 
+          # ActiveRecord's `SET TRANSACTION ISOLATION LEVEL` is spent by the `BEGIN` it sends right after, so it is not
+          # detected. If either fails, the setting may still be pending for the session's next transaction, so the raw
+          # connection is tainted before it can detach.
+          #
+          #: (untyped isolation) -> untyped
+          def begin_isolated_db_transaction(isolation)
+            return super unless async_raw_pool
+
+            with_raw_connection(materialize_transactions: false) do
+              without_session_state_detection { super }
+            rescue Exception # rubocop:disable Lint/RescueException
+              @async_entry&.taint!
+              raise
+            end
+          end
+
         private
 
           # Lets the handler read the `sql_mode` the session was configured with.

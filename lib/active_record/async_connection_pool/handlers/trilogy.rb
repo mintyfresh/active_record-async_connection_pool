@@ -14,12 +14,15 @@ module ActiveRecord
       # still wait on each other's queries.
       class Trilogy < Handler
         # Every pattern below needs one of these, so most statements skip lexing.
-        HINT = /set|lock|temporary|prepare|use|handler|@/i
+        HINT = /set|lock|temporary|prepare|use|handler|call|@/i
 
-        # `SET TRANSACTION` applies to the next transaction only, so it is not session state; `SET SESSION
-        # TRANSACTION` is. A user variable assigned with `:=` or `INTO` lives in the session; one only read does not.
+        # Every `SET`, `SET TRANSACTION` included: it applies to the session's next transaction, which may be another
+        # fiber's once the raw connection detaches. A procedure can do anything a statement can (and its OUT
+        # parameters assign user variables), so every `CALL` counts. A user variable assigned with `:=` or `INTO` lives
+        # in the session; one only read does not.
         SESSION_STATE_CODE_PATTERNS = [
-          /\ASET\b(?!\s*TRANSACTION\b)/,
+          /\ASET\b/,
+          /\ACALL\b/,
           /\bGET_LOCK\s*\(/,
           /\ACREATE\s+TEMPORARY\s+TABLE\b/,
           /\APREPARE\b/,
