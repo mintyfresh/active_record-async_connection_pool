@@ -69,12 +69,19 @@ module ActiveRecord
         end
 
         # Prepared statements belong to the raw connection they were prepared on, so the adapter uses that
-        # connection's statement pool while attached.
+        # connection's statement pool while attached. Statements cached under an older statement generation (see
+        # `RawPool#statement_generation`) are finalized first: the driver keeps the columns a statement was prepared
+        # with, so after a schema change they would read rows with the old columns.
         #
         #: (untyped adapter, RawEntry entry) -> void
         def adopt(adapter, entry)
-          statements = entry.state[:statements] ||= adapter.send(:build_statement_pool)
+          state = entry.state
+          statements = state[:statements] ||= adapter.send(:build_statement_pool)
           adapter.instance_variable_set(:@statements, statements)
+
+          generation = adapter.async_raw_pool.statement_generation
+          statements.clear if state.key?(:generation) && state[:generation] != generation
+          state[:generation] = generation
         end
 
         #: () -> Symbol

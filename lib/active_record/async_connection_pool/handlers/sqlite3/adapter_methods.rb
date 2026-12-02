@@ -53,6 +53,19 @@ module ActiveRecord
             async_sqlite_ending_transaction(transaction_over: true) { super }
           end
 
+          # Clears the attached raw connection's statements, as ActiveRecord does, and bumps the raw pool's statement
+          # generation so every other raw connection, idle or attached elsewhere, clears its own before its next
+          # attach. A detached adapter has no statements of its own to clear.
+          #
+          #: (?new_connection: bool) -> void
+          def clear_cache!(new_connection: false)
+            super
+            return if new_connection || !(raw_pool = async_raw_pool)
+
+            generation = raw_pool.bump_statement_generation!
+            @async_entry&.state&.store(:generation, generation)
+          end
+
           # Restored by `commit_db_transaction` or `rollback_db_transaction` instead, while still attached.
           #
           #: () -> void

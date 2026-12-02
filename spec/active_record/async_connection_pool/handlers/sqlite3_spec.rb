@@ -128,6 +128,42 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
       end
     end
 
+    # The driver keeps a prepared statement's columns from when it was prepared, so after a schema change a cached
+    # statement reads rows with the old columns until the statement cache is cleared.
+    describe 'clear_cache!' do
+      let(:raw_pool_config) { super().merge(max_raw_connections: 2) }
+
+      def select_t(conn) = conn.select_all('SELECT * FROM t', 'SQL', [], preparable: true).columns
+
+      def change_t(conn)
+        conn.execute('DROP TABLE t')
+        conn.execute('CREATE TABLE t (x, y)')
+      end
+
+      before(:each) { pool.lease_connection.execute('CREATE TABLE t (x)') }
+
+      it 'clears the statements of the raw connection a detached adapter last used', :aggregate_failures do
+        conn = pool.lease_connection
+        expect(select_t(conn)).to eq(['x'])
+        change_t(conn)
+        conn.clear_cache!
+
+        expect(select_t(conn)).to eq(%w[x y])
+      end
+
+      it 'clears the statements of idle raw connections', :aggregate_failures do
+        a = pool.checkout
+        b = pool.checkout
+        b.pin do
+          expect(select_t(a)).to eq(['x'])
+          change_t(b)
+          b.clear_cache!
+        end
+
+        a.pin { b.pin { expect([select_t(a), select_t(b)]).to all(eq(%w[x y])) } }
+      end
+    end
+
     describe 'SQL that is not valid in its encoding' do
       it 'runs, as the driver takes it' do
         expect(pool.lease_connection.select_all("SELECT '\xC8'").rows.size).to eq(1)
