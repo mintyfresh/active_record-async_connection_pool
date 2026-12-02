@@ -15,6 +15,9 @@ module ActiveRecord
       PLAIN = %r{[^;'"$/-]+}
       # Without these there is one statement and no comment to strip.
       SPLITTING = %r{;|--|/\*}
+      # Leading whitespace and comments in any dialect, for the naive reading. Block comments do not nest, and a MySQL
+      # executed comment (`/*!40101 ... */`) loses only its opener, since its content runs.
+      NAIVE_LEADING = %r{\A(?>\s+|--[^\n]*|\#[^\n]*|/\*(?!!).*?\*/|/\*!\d*)*+}m
 
       @anchored = Concurrent::Map.new
 
@@ -26,19 +29,34 @@ module ActiveRecord
         def statements(sql)
           return [sql.strip].reject(&:empty?) unless sql.match?(SPLITTING)
 
-          scan(StringScanner.new(sql))
+          # Fixed anchor, so the `$` lookbehind sees the text before the scan position.
+          scan(StringScanner.new(sql, fixed_anchor: true))
         end
 
         # Whether any statement in `sql` starts with one of the patterns, ignoring case. A string pattern matches
         # literally.
         #
+        # Fails safe: the scanner models PostgreSQL quoting, and other dialects (backslash escapes, backquotes,
+        # `#` comments, non-nesting comments) can make it swallow a `;`. So `sql` is also read naively, split on every
+        # `;`, and either reading matching counts. A `;` inside a string can only cause a false positive.
+        #
         #: (String sql, Array[Regexp | String] patterns) -> bool
         def matches?(sql, patterns)
           anchored = patterns.map { |pattern| anchor(pattern) }
-          statements(sql).any? { |statement| anchored.any? { |pattern| pattern.match?(statement) } }
+          [statements(sql), naive_statements(sql)].any? do |candidates|
+            candidates.any? { |statement| anchored.any? { |pattern| pattern.match?(statement) } }
+          end
         end
 
       private
+
+        #: (String sql) -> Array[String]
+        def naive_statements(sql)
+          sql.split(';').filter_map do |part|
+            statement = part.sub(NAIVE_LEADING, '')
+            statement unless statement.empty?
+          end
+        end
 
         #: (Regexp | String pattern) -> Regexp
         def anchor(pattern)

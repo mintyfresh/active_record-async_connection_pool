@@ -38,6 +38,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         .to eq(['SELECT $fn$ $$; SET x $fn$', 'SET y = 1'])
     end
 
+    it 'treats a dollar sign inside an identifier as part of it' do
+      expect(described_class.statements('SELECT a$b$ FROM t; SET x = 1')).to eq(['SELECT a$b$ FROM t', 'SET x = 1'])
+    end
+
     it 'treats positional parameters as plain text' do
       expect(described_class.statements('SELECT $1; SET x = $2')).to eq(['SELECT $1', 'SET x = $2'])
     end
@@ -71,6 +75,25 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
 
     it 'is true after a leading comment' do
       expect(described_class.matches?("-- note\nSET x = 1", [/SET /])).to be(true)
+    end
+
+    # Dialect syntax the scanner does not model must not hide a statement: a `;` it swallows still splits.
+    {
+      'a dollar sign in an identifier'            => 'SELECT a$b$ FROM t; SET x = 1',
+      'a PostgreSQL escape string'                => "SELECT E'\\''; SET search_path = evil",
+      'a MySQL backslash-escaped quote'           => "SELECT 'O\\'Brien'; SET @x = 1",
+      'a backslash ending a standard string'      => "SELECT 'a\\'; SET x = 1'",
+      'a block comment that does not nest'        => '/* /* */ SET x = 1',
+      'a backquoted identifier with a quote'      => "SELECT `it's`; SET x = 1",
+      'a bracketed identifier with a quote'       => "SELECT [it's]; SET x = 1",
+      'a leading hash comment'                    => "# note\nSET x = 1",
+      'a hash comment with a quote'               => "SELECT 1 # it's\n; SET x = 1",
+      'a MySQL executed comment'                  => '/*!40101 SET x = 1 */',
+      'arithmetic that looks like a line comment' => 'SELECT 1--1; SET x = 1',
+    }.each do |description, sql|
+      it "is true after #{description}" do
+        expect(described_class.matches?(sql, [/SET /])).to be(true)
+      end
     end
   end
 
