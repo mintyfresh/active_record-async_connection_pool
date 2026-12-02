@@ -136,8 +136,8 @@ module ActiveRecord
         false
       end
 
-      # How the database lexes quotes and comments, for `SessionState`: `:postgresql`, `:sqlite`, `:mysql`, or `:any`
-      # to read SQL as all of them would.
+      # How the database lexes quotes and comments, for `SessionState`: `:postgresql`, `:sqlite`, `:mysql` (or one of
+      # its `sql_mode` variants), or `:any` to read SQL as all of them would.
       #
       #: () -> Symbol
       def sql_dialect
@@ -169,6 +169,14 @@ module ActiveRecord
       def session_state_statement?(sql)
         SessionState.matches?(sql, session_state_patterns, dialect: sql_dialect) ||
           SessionState.code_matches?(sql, session_state_code_patterns, dialect: sql_dialect)
+      end
+
+      # As `session_state_statement?`, for SQL about to run on the entry's raw connection: the core detects through
+      # this, so a handler whose lexing depends on the session (MySQL's `sql_mode`) can read it from the entry.
+      #
+      #: (String sql, RawEntry _entry) -> bool
+      def session_state_statement_on?(sql, _entry)
+        session_state_statement?(sql)
       end
     end
   end

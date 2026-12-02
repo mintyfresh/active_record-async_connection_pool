@@ -115,6 +115,9 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
       '/*! SET x = 1 */'                      => %i[mysql],
       '/*!40101 SET x = 1 */'                 => %i[mysql],
       'SELECT 1--1; SET x = 1'                => %i[mysql],
+      '/*M! SET x = 1 */'                     => %i[mysql],
+      '/*M!100100 SET x = 1 */'               => %i[mysql],
+      '/*+ x */ SET x = 1'                    => %i[mysql],
     }.each do |sql, dialects|
       [*dialects, :any].each do |dialect|
         it "is true for #{sql.inspect} as #{dialect}" do
@@ -132,6 +135,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
       "SELECT 'SET x = 1'"                                   => all,
       %q(INSERT INTO t (body) VALUES ('{"a":"x\"; set y"}')) => %i[postgresql sqlite],
       %q(INSERT INTO t (body) VALUES ('O\'Brien; set y'))    => %i[mysql],
+      'SELECT 1 /*+ ; set y */'                              => all,
     }.each do |sql, dialects|
       dialects.each do |dialect|
         it "is false for #{sql.inspect} as #{dialect}" do
@@ -144,6 +148,25 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
     %i[postgresql any].each do |dialect|
       it "ends a line comment at a carriage return as #{dialect}" do
         expect(matches?("SELECT 1 -- x\r; SET x = 1", dialect:)).to be(true)
+      end
+    end
+
+    # The MySQL dialects for the session's `sql_mode`: NO_BACKSLASH_ESCAPES makes a backslash plain text in strings,
+    # and ANSI_QUOTES makes `"` quote identifiers, which take no backslash escapes.
+    describe 'with the MySQL sql_mode dialects' do
+      {
+        %q('a\'; SET x = 1') => { mysql: false, mysql_no_backslash_escapes: true, mysql_ansi_quotes: false,
+                                   mysql_ansi_quotes_no_backslash_escapes: true, any: true, },
+        %q("a\"; SET x = 1") => { mysql: false, mysql_no_backslash_escapes: true, mysql_ansi_quotes: true,
+                                   mysql_ansi_quotes_no_backslash_escapes: true, any: true, },
+        'SELECT "a; SET x"'  => { mysql: false, mysql_no_backslash_escapes: false, mysql_ansi_quotes: false,
+                                   mysql_ansi_quotes_no_backslash_escapes: false, },
+      }.each do |sql, expected|
+        expected.each do |dialect, result|
+          it "is #{result} for #{sql.inspect} as #{dialect}" do
+            expect(matches?(sql, dialect:)).to be(result)
+          end
+        end
       end
     end
   end

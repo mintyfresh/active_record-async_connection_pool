@@ -22,7 +22,7 @@ module ActiveRecord
             sql = sql.dup.force_encoding(Encoding::UTF_8).scrub
           end
           handler = async_raw_pool.handler
-          return unless handler.session_state_statement?(sql)
+          return unless handler.session_state_statement_on?(sql, @async_entry)
 
           if pinned?
             @async_entry.taint!

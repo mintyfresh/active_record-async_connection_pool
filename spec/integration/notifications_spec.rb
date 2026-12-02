@@ -80,4 +80,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool do
 
     it_behaves_like 'raw pool notifications'
   end
+
+  context 'with MySQL through trilogy', :trilogy do
+    include_context 'with a raw pool trilogy database'
+
+    let(:raw_pool_config) { { raw_pool: true, max_raw_connections: 1, checkout_timeout: 2 } }
+    let(:session_sql)     { 'SET @notifications_spec = 1' }
+
+    it_behaves_like 'raw pool notifications'
+  end
 end

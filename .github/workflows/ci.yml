@@ -99,6 +99,53 @@ jobs:
           DATABASE: async_connection_pool_test
           DATABASE_URL: postgres://async_connection_pool:async_connection_pool@localhost:5432/async_connection_pool_test
 
+  rspec_mysql:
+    name: RSpec (MySQL)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: async_connection_pool
+          MYSQL_USER: async_connection_pool
+          MYSQL_PASSWORD: async_connection_pool
+          MYSQL_DATABASE: async_connection_pool_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u async_connection_pool -pasync_connection_pool --silent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    strategy:
+      matrix:
+        ruby:
+          - '3.3.13'
+          - '3.4.12'
+          - '4.0.10'
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: RSpec
+        run: bin/rspec
+        env:
+          RAILS_ENV: test
+          DATABASE_ADAPTER: trilogy
+          DATABASE: async_connection_pool_test
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: 3306
+          DATABASE_USERNAME: async_connection_pool
+          DATABASE_PASSWORD: async_connection_pool
+
   rails_suite_sqlite:
     name: Rails adapter suite (SQLite)
     runs-on: ubuntu-latest
@@ -174,16 +221,15 @@ jobs:
     name: Falcon (${{ matrix.adapter }})
     runs-on: ubuntu-latest
 
-    # Adding trilogy: a `- trilogy` line here; a `mysql` service below, gated on the adapter like `postgres`, that
-    # creates async_connection_pool_test for user async_connection_pool; and a MySQL class in
-    # spec/support/falcon_observers.rb (its BY_ADAPTER entry) that counts the app's connections from the server.
-    # database.yml already picks utf8mb4 for trilogy, and the job env below needs no change.
+    # Each adapter with a server has a service below, gated on the adapter, and an observer in
+    # spec/support/falcon_observers.rb that counts the app's connections from the server.
     strategy:
       fail-fast: false
       matrix:
         adapter:
           - sqlite3
           - postgresql
+          - trilogy
 
     # Each service starts only for its own adapter: an empty image skips it.
     services:
@@ -200,6 +246,20 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      mysql:
+        image: ${{ matrix.adapter == 'trilogy' && 'mysql:8.4' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: async_connection_pool
+          MYSQL_USER: async_connection_pool
+          MYSQL_PASSWORD: async_connection_pool
+          MYSQL_DATABASE: async_connection_pool_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u async_connection_pool -pasync_connection_pool --silent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
 
     # Shared by every adapter: SQLite ignores the server settings, and each server listens on its default port.
     env:

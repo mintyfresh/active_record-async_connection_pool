@@ -11,8 +11,8 @@ module ActiveRecord
     module SessionState
       # How one database lexes quotes and comments.
       #
-      # - `comments`: skipped like whitespace. MySQL's executed comments (`/*!...*/`, `/*+...*/`) are run, so only
-      #   their opener and the closing `*/` are skipped.
+      # - `comments`: skipped like whitespace. MySQL's executable comments (`/*!...*/`, and MariaDB's `/*M!...*/`) are
+      #   run, so only their opener and the closing `*/` are skipped. Optimizer hints (`/*+...*/`) are plain comments.
       # - `nested`: whether `/* */` comments nest.
       # - `tokens`: strings and quoted identifiers, tried in order before plain text.
       # - `dollar`: whether `$tag$` opens a dollar-quoted string.
@@ -46,11 +46,25 @@ module ActiveRecord
           comments: [/--[^\n]*/], nested: false, dollar: false,
           tokens: [SINGLE, DOUBLE, BACKTICK, /\[[^\]]*\]?/]
         ),
-        # `--` starts a comment only before whitespace, a control character or the end, so `1--1` is arithmetic.
-        mysql: Dialect.new(
-          comments: [%r{/\*[!+]\d*}, %r{\*/}, /--(?=[ \p{Cntrl}]|\z)[^\n]*/, /\#[^\n]*/], nested: false, dollar: false,
-          tokens: [/'(?:[^'\\]|\\.|'')*'?/m, /"(?:[^"\\]|\\.|"")*"?/m, BACKTICK]
-        ),
+        # MySQL, one per session `sql_mode`. `--` starts a comment only before whitespace, a control character or the
+        # end, so `1--1` is arithmetic. Strings take backslash escapes unless NO_BACKSLASH_ESCAPES is set, and `"`
+        # quotes a string unless ANSI_QUOTES makes it quote an identifier, which takes no backslash escapes.
+        # Each: [backslash escapes in strings, ANSI_QUOTES].
+        **{
+          mysql: [true, false],
+          mysql_no_backslash_escapes: [false, false],
+          mysql_ansi_quotes: [true, true],
+          mysql_ansi_quotes_no_backslash_escapes: [false, true],
+        }.transform_values do |(backslash_escapes, ansi_quotes)|
+          Dialect.new(
+            comments: [%r{/\*M?!\d*}, %r{\*/}, /--(?=[ \p{Cntrl}]|\z)[^\n]*/, /\#[^\n]*/], nested: false, dollar: false,
+            tokens: [
+              backslash_escapes ? /'(?:[^'\\]|\\.|'')*'?/m : SINGLE,
+              backslash_escapes && !ansi_quotes ? /"(?:[^"\\]|\\.|"")*"?/m : DOUBLE,
+              BACKTICK,
+            ]
+          )
+        end,
       }.freeze
 
       # `:any` reads the SQL as every known dialect would, for an adapter whose dialect is unknown.

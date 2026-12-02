@@ -1,6 +1,6 @@
 default: &default
   adapter: <%= ENV.fetch('DATABASE_ADAPTER', 'sqlite3') %>
-  encoding: <%= ENV.fetch('DATABASE_ENCODING', 'unicode') %>
+  encoding: <%= ENV.fetch('DATABASE_ENCODING') { ENV['DATABASE_ADAPTER'] == 'trilogy' ? 'utf8mb4' : 'unicode' } %>
   pool: <%= ENV.fetch('RAILS_MAX_THREADS', 5) %>
   timeout: 5000
 <% { host: 'DATABASE_HOST', port: 'DATABASE_PORT', username: 'DATABASE_USERNAME', password: 'DATABASE_PASSWORD' }.each do |key, env| %>

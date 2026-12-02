@@ -171,4 +171,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool do
 
     it_behaves_like 'multiplexing under both isolation levels'
   end
+
+  context 'with MySQL through trilogy', :trilogy do
+    include_context 'with a raw pool trilogy database'
+
+    it_behaves_like 'multiplexing under both isolation levels'
+  end
 end

@@ -28,8 +28,35 @@ module FalconObservers
     end
   end
 
-  # A MySQL observer goes here for trilogy and mysql2.
-  BY_ADAPTER = { 'postgresql' => PostgreSQL }.freeze
+  # trilogy has no connection attribute to name the app's connections by, so the observer counts the other sessions of
+  # the app's user on the app's database. Without the PROCESS privilege a user sees only its own sessions, which is
+  # all this needs.
+  class MySQL
+    def initialize
+      require 'trilogy'
+
+      @username = ENV.fetch('DATABASE_USERNAME', 'async_connection_pool')
+      @database = ENV.fetch('DATABASE', 'async_connection_pool_test')
+      @connection = Trilogy.new(host: ENV.fetch('DATABASE_HOST', '127.0.0.1'),
+                                port: ENV.fetch('DATABASE_PORT', 3306).to_i,
+                                username: @username, password: ENV.fetch('DATABASE_PASSWORD', nil),
+                                database: @database)
+    end
+
+    def connections
+      @connection.query(
+        'SELECT count(*) FROM performance_schema.processlist ' \
+        "WHERE USER = '#{@connection.escape(@username)}' AND DB = '#{@connection.escape(@database)}' " \
+        'AND ID <> CONNECTION_ID()'
+      ).to_a.dig(0, 0)
+    end
+
+    def close
+      @connection.close
+    end
+  end
+
+  BY_ADAPTER = { 'postgresql' => PostgreSQL, 'trilogy' => MySQL }.freeze
 
   def self.for(adapter)
     BY_ADAPTER[adapter]
