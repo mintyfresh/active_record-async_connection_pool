@@ -66,6 +66,15 @@ module ActiveRecord
       def clear_taint!
         @tainted = false
       end
+
+      # Whether, at monotonic time `now`, it has been idle past `idle_timeout` or open past `max_age`.
+      #
+      #: (Float now, Numeric? idle_timeout, Numeric? max_age) -> bool
+      def expired?(now, idle_timeout, max_age)
+        return true if idle_timeout && now - last_used_at > idle_timeout
+
+        max_age ? now - created_at > max_age : false
+      end
     end
   end
 end

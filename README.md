@@ -283,8 +283,11 @@ ActiveRecord's pool maintenance applies to the raw connections as well:
 | `recycle!`                           | marks the raw connections for replacement                                      |
 | `disconnect`, `discard!` (fork)      | closes the raw connections, or drops them without closing after fork           |
 
-A private in-memory SQLite database's only connection is never closed by `idle_timeout` or `max_age`. Busy raw
-connections are never touched.
+Each hook applies only its own limit, so a reaper run health checks each idle raw connection at most once.
+`idle_timeout` and `max_age` close the longest idle raw connections first and leave `min_connections` open (except
+`flush!`, which closes every idle one, as ActiveRecord's does); a failed health check closes one regardless. A private
+in-memory SQLite database's only connection is never closed by `idle_timeout` or `max_age`. Busy raw connections are
+never touched.
 
 ## Development
 

@@ -22,7 +22,8 @@ module ActiveRecord
 
         @max_connections = options.adapter_pool_size || @max_connections
         @async_raw_pool = RawPool.new(handler:, size: handler.max_raw_connections(options.max_raw_connections),
-                                      checkout_timeout: @checkout_timeout, pool: self)
+                                      checkout_timeout: @checkout_timeout, pool: self,
+                                      min_connections: @min_connections.to_i)
         async_warn_small_adapter_pool
       end
 
@@ -107,13 +108,8 @@ module ActiveRecord
         raw_pool&.recycle! unless discarded?
       end
 
-      #: () -> void
-      def reap
-        super
-      ensure
-        async_maintain
-      end
-
+      # Each maintenance hook applies its own limit to the raw pool, so a reaper tick checks health once.
+      #
       #: (?Numeric? minimum_idle) -> void
       def flush(minimum_idle = @idle_timeout)
         super
@@ -193,7 +189,9 @@ module ActiveRecord
       end
 
       #: (?idle_timeout: Numeric?, ?max_age: Numeric?, ?keepalive: Numeric?) -> void
-      def async_maintain(idle_timeout: @idle_timeout, max_age: @max_age, keepalive: @keepalive)
+      def async_maintain(idle_timeout: nil, max_age: nil, keepalive: nil)
+        return unless idle_timeout || max_age || keepalive
+
         raw_pool&.maintain(idle_timeout:, max_age:, keepalive:)
       end
     end

@@ -224,6 +224,49 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
       expect(handler.closed).to eq([entry.raw])
     end
 
+    context 'with min_connections' do
+      let(:pool) { described_class.new(handler:, size:, checkout_timeout: timeout, min_connections: 1) }
+
+      it 'does not expire idle entries below it', :aggregate_failures do
+        older = checkout
+        newer = checkout
+        pool.checkin(older)
+        sleep 0.01
+        pool.checkin(newer)
+        sleep 0.03
+        pool.maintain(idle_timeout: 0.01, max_age: 0.01, keepalive: nil)
+        expect(handler.closed).to eq([older.raw])
+        pool.maintain(idle_timeout: 0.01, max_age: 0.01, keepalive: nil)
+        expect(handler.closed).to eq([older.raw])
+        expect(pool.stat).to include(connections: 1, idle: 1)
+      end
+
+      it 'counts busy entries towards it' do
+        checkout
+        idle = checkout
+        pool.checkin(idle)
+        sleep 0.03
+        pool.maintain(idle_timeout: 0.01, max_age: nil, keepalive: nil)
+        expect(handler.closed).to eq([idle.raw])
+      end
+
+      it 'still closes unhealthy entries below it' do
+        entry = checkout
+        pool.checkin(entry)
+        handler.healthy = false
+        sleep 0.03
+        pool.maintain(idle_timeout: nil, max_age: nil, keepalive: 0.01)
+        expect(handler.closed).to eq([entry.raw])
+      end
+
+      it 'closes every idle entry for a non-positive idle_timeout, as flush! does' do
+        entry = checkout
+        pool.checkin(entry)
+        pool.maintain(idle_timeout: -1, max_age: nil, keepalive: nil)
+        expect(handler.closed).to eq([entry.raw])
+      end
+    end
+
     it 'keeps healthy keepalive candidates and closes unhealthy ones' do
       entry = checkout
       pool.checkin(entry)

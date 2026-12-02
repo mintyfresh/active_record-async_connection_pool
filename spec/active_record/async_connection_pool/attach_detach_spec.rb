@@ -226,16 +226,23 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
   context 'with pool maintenance' do
     before(:each) { pool.with_connection { |conn| conn.execute('SELECT 1') } }
 
-    it 'reap, flush, keep_alive and retire_old_connections maintain the raw pool' do
+    it 'flush, keep_alive and retire_old_connections each maintain the raw pool for their own limit only',
+       :aggregate_failures do
       allow(raw_pool).to receive(:maintain).and_call_original
-      pool.reap
-      pool.keep_alive
-      pool.retire_old_connections
-      pool.flush
-
       config = pool.db_config
-      expect(raw_pool).to have_received(:maintain)
-        .with(idle_timeout: config.idle_timeout, max_age: config.max_age, keepalive: config.keepalive).exactly(4).times
+
+      pool.reap
+      expect(raw_pool).not_to have_received(:maintain)
+
+      pool.flush
+      expect(raw_pool).to have_received(:maintain).with(idle_timeout: config.idle_timeout, max_age: nil, keepalive: nil)
+
+      pool.retire_old_connections
+      expect(raw_pool).to have_received(:maintain).with(idle_timeout: nil, max_age: config.max_age, keepalive: nil)
+
+      pool.keep_alive
+      expect(raw_pool).to have_received(:maintain).with(idle_timeout: nil, max_age: nil, keepalive: config.keepalive)
+      expect(raw_pool).to have_received(:maintain).exactly(3).times
     end
 
     it 'reap frees the raw connection of a dead thread whose adapter is removed', :aggregate_failures do

@@ -34,10 +34,16 @@ module ActiveRecord
       #: untyped
       attr_reader :pool
 
-      #: (handler: untyped, size: Integer, checkout_timeout: Numeric, ?pool: untyped) -> void
-      def initialize(handler:, size:, checkout_timeout:, pool: nil)
+      # Open connections that `maintain` keeps even when idle past `idle_timeout` or older than `max_age`.
+      #
+      #: Integer
+      attr_reader :min_connections
+
+      #: (handler: untyped, size: Integer, checkout_timeout: Numeric, ?pool: untyped, ?min_connections: Integer) -> void
+      def initialize(handler:, size:, checkout_timeout:, pool: nil, min_connections: 0)
         @handler = handler
         @pool = pool
+        @min_connections = min_connections
         @size = size
         @checkout_timeout = checkout_timeout
         @statement_generation = 0
@@ -103,8 +109,9 @@ module ActiveRecord
       end
 
       # Closes idle entries past `idle_timeout`, retires those older than `max_age` (both only if the handler finds
-      # them `expirable?`), and closes those that fail `healthy?` after sitting unused for longer than `keepalive`.
-      # Busy entries are never touched.
+      # them `expirable?`, longest idle first, and never below `min_connections` open unless `idle_timeout` is not
+      # positive, as ActiveRecord's `flush!` passes), and closes those that fail `healthy?` after sitting unused for
+      # longer than `keepalive`. Busy entries are never touched.
       #
       #: (idle_timeout: Numeric?, max_age: Numeric?, keepalive: Numeric?) -> void
       def maintain(idle_timeout:, max_age:, keepalive:)
@@ -189,15 +196,21 @@ module ActiveRecord
       def take_for_maintenance(idle_timeout, max_age, keepalive)
         @mutex.synchronize do
           t = now
-          expired, rest = @idle.partition do |e|
-            ((idle_timeout && t - e.last_used_at > idle_timeout) || (max_age && t - e.created_at > max_age)) &&
-              @handler.expirable?(e)
-          end
-          checks = keepalive ? rest.select { |e| t - e.last_used_at > keepalive } : []
+          expired = due_for_expiry(t, idle_timeout, max_age)
+          checks = keepalive ? (@idle - expired).select { |e| t - e.last_used_at > keepalive } : []
           @idle -= expired + checks
           @reserved += expired.size + checks.size
           [expired, checks]
         end
+      end
+
+      # Longest idle first, down to `min_connections` open (none kept for a non-positive `idle_timeout`).
+      #
+      #: (Float at, Numeric? idle_timeout, Numeric? max_age) -> Array[RawEntry]
+      def due_for_expiry(at, idle_timeout, max_age)
+        due = @idle.select { |e| e.expired?(at, idle_timeout, max_age) && @handler.expirable?(e) }
+        retained = idle_timeout && idle_timeout <= 0 ? 0 : min_connections
+        due.sort_by(&:last_used_at).first([@idle.size + @busy.size - retained, 0].max)
       end
 
       #: () -> Integer
