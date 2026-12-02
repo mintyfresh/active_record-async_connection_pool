@@ -140,6 +140,8 @@ end
 ```
 
 The pool form leases a connection, pins it for the block and yields it. Without `raw_pool`, `pin` just yields.
+`connection.raw_pinned?` tells whether the raw connection is pinned now (ActiveRecord's own `pinned` flag is
+unrelated: it marks a connection pinned with `pin_connection!`).
 
 `connection.raw_connection` (the driver's connection) pins the raw connection until the lease ends and taints it, as its
 session state is unknown afterwards. The `get_advisory_lock` and `release_advisory_lock` adapter methods (PostgreSQL and

@@ -127,7 +127,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
         conn = pool.lease_connection
         conn.execute('SET @x = 1')
 
-        expect([conn.pinned?, entry_of(conn).tainted]).to eq([true, true])
+        expect([conn.raw_pinned?, entry_of(conn).tainted]).to eq([true, true])
 
         pool.release_connection
 
@@ -142,7 +142,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
       it 'neither pins nor taints through transaction(isolation:)', :aggregate_failures do
         a.transaction(isolation: :read_committed) { a.select_value('SELECT 1') }
 
-        expect(a).not_to be_pinned
+        expect(a).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
 
@@ -244,13 +244,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
       it 'pins from get_advisory_lock until the matching release_advisory_lock', :aggregate_failures do
         expect(a.get_advisory_lock('acp_4242')).to be(true)
         expect(a.get_advisory_lock('acp_4242')).to be(true)
-        expect([a.pinned?, a.attached?]).to eq([true, true])
+        expect([a.raw_pinned?, a.attached?]).to eq([true, true])
 
         expect(a.release_advisory_lock('acp_4242')).to be(true)
-        expect(a).to be_pinned
+        expect(a).to be_raw_pinned
 
         expect(a.release_advisory_lock('acp_4242')).to be(true)
-        expect([a.pinned?, a.attached?]).to eq([false, false])
+        expect([a.raw_pinned?, a.attached?]).to eq([false, false])
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
         expect(lock_holder).to be_nil
       end
@@ -260,7 +260,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
         other.get_advisory_lock('acp_4242')
 
         expect(a.get_advisory_lock('acp_4242')).to be(false)
-        expect(a).not_to be_pinned
+        expect(a).not_to be_raw_pinned
       ensure
         other&.release_advisory_lock('acp_4242')
       end
@@ -285,10 +285,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::Trilogy do
 
     describe 'disable_referential_integrity' do
       it 'pins for its block only and restores FOREIGN_KEY_CHECKS', :aggregate_failures do
-        inside = a.disable_referential_integrity { [a.pinned?, a.select_value('SELECT @@FOREIGN_KEY_CHECKS')] }
+        inside = a.disable_referential_integrity { [a.raw_pinned?, a.select_value('SELECT @@FOREIGN_KEY_CHECKS')] }
 
         expect(inside).to eq([true, 0])
-        expect([a.pinned?, a.attached?]).to eq([false, false])
+        expect([a.raw_pinned?, a.attached?]).to eq([false, false])
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
         expect(b.select_value('SELECT @@FOREIGN_KEY_CHECKS')).to eq(1)
       end

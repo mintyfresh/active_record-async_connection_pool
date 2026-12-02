@@ -59,8 +59,11 @@ module ActiveRecord
         end
       end
 
+      # Whether the raw connection is pinned, by `pin { }` or until the lease ends. Not ActiveRecord's own `pinned`
+      # flag, which `pin_connection!` sets on the adapter.
+      #
       #: () -> bool
-      def pinned?
+      def raw_pinned?
         @async_pins.positive? || @async_lease_pins.any?
       end
 
@@ -331,7 +334,7 @@ module ActiveRecord
       #: (?transaction_over: bool) -> void
       def async_detach_if_idle(transaction_over: false)
         return unless (entry = @async_entry)
-        return if @async_depth.positive? || pinned? || @async_in_transaction
+        return if @async_depth.positive? || raw_pinned? || @async_in_transaction
         return if !transaction_over && async_materialized_transaction?
 
         @lock.synchronize { async_detach(entry) }

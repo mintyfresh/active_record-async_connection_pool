@@ -24,7 +24,7 @@ module ActiveRecord
           handler = async_raw_pool.handler
           return unless handler.session_state_statement_on?(sql, @async_entry)
 
-          if pinned?
+          if raw_pinned?
             @async_entry.taint!
           elsif handler.options.session_state == :raise
             raise UnpinnedSessionStateError,

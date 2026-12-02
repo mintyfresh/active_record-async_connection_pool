@@ -21,7 +21,7 @@ module ActiveRecord
 
         #: () -> void
         def async_sync_pinned
-          @async_entry&.pinned = pinned?
+          @async_entry&.pinned = raw_pinned?
         end
 
         #: (?configure: bool) -> void

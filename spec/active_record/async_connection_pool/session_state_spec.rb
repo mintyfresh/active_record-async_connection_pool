@@ -286,14 +286,14 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         conn = lease
         with_events { conn.execute('SET x = 1') }
 
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(conn).to be_attached
         expect(events).to eq([{ sql: 'SET x = 1', policy: :pin }])
         expect(statements).to include('SET x = 1')
 
         pool.release_connection
 
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 0, busy: 0)
       end
 
@@ -324,7 +324,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         conn = lease
         with_events { conn.send(:execute_batch, ['SELECT 1', 'SET x = 1']) }
 
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(events.size).to eq(1)
       end
 
@@ -347,7 +347,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         expect { conn.execute('SET x = 1') }
           .to raise_error(ActiveRecord::AsyncConnectionPool::UnpinnedSessionStateError, /SET x = 1.*pin/m)
         expect(statements).not_to include('SET x = 1')
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(conn).not_to be_attached
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
@@ -382,7 +382,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         end
 
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat[:connections]).to eq(0)
       end
 
@@ -417,7 +417,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         end
 
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
 
@@ -440,7 +440,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
 
         expect(conn).to have_received(:check_version)
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
 
@@ -466,7 +466,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         with_events { conn.pin { conn.execute('SET x = 1') } }
 
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
     end
@@ -489,7 +489,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         with_events { conn.execute('PRAGMA cache_size = 100') }
 
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
       end
     end
   end

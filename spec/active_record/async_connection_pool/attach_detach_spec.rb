@@ -96,13 +96,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     raw  = conn.raw_connection
     conn.execute('SELECT 1')
 
-    expect(conn).to be_pinned
+    expect(conn).to be_raw_pinned
     expect(raw_of(conn)).to equal(raw)
     expect(raw_pool.stat[:pinned]).to eq(1)
 
     pool.release_connection
 
-    expect(conn).not_to be_pinned
+    expect(conn).not_to be_raw_pinned
     expect(conn).not_to be_attached
     expect(raw_pool.stat).to include(busy: 0, pinned: 0)
   end
@@ -119,7 +119,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
           conn.execute('SELECT 1')
           raws << raw_of(conn)
         end
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(raw_pool.stat[:pinned]).to eq(1)
       end
     end
@@ -127,13 +127,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(raws.uniq.size).to eq(1)
     expect(raws.first).not_to be_nil
     expect(events).to eq([{ reason: :explicit }])
-    expect(conn).not_to be_pinned
+    expect(conn).not_to be_raw_pinned
     expect(conn).not_to be_attached
     expect(raw_pool.stat).to include(idle: 1, pinned: 0)
   end
 
   it 'pool.pin yields a pinned connection' do
-    expect(pool.pin { |conn| [conn.pinned?, conn.attached?] }).to eq([true, true])
+    expect(pool.pin { |conn| [conn.raw_pinned?, conn.attached?] }).to eq([true, true])
   end
 
   it 'pin_connection! pins until unpin_connection!', :aggregate_failures do
@@ -141,12 +141,12 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     conn = pool.lease_connection
     conn.execute('SELECT 1')
 
-    expect(conn).to be_pinned
+    expect(conn).to be_raw_pinned
     expect(conn).to be_attached
 
     pool.unpin_connection!
 
-    expect(conn).not_to be_pinned
+    expect(conn).not_to be_raw_pinned
     expect(conn).not_to be_attached
     expect(raw_pool.stat).to include(busy: 0, pinned: 0)
   end

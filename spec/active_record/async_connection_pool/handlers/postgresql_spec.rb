@@ -151,7 +151,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       it 'is still checked for session state', :aggregate_failures do
         a.execute("SET application_name = 'é'".b)
 
-        expect(a).to be_pinned
+        expect(a).to be_raw_pinned
         expect(entry_of(a).tainted).to be(true)
       end
     end
@@ -309,7 +309,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         it 'never pins or taints', :aggregate_failures do
           a.schema_search_path = 'a_schema,public'
 
-          expect(a).not_to be_pinned
+          expect(a).not_to be_raw_pinned
           expect(raw_pool.stat[:connections]).to eq(1)
           expect(set_statements(/DISCARD/) { b.select_value('SELECT 1') }).to be_empty
         end
@@ -436,7 +436,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         conn.transaction { conn.execute("SET x.y = '1'") }
         raw = raw_of(conn)
 
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(set_statements(/DISCARD ALL/) { pool.release_connection }).to eq(['DISCARD ALL'])
         expect(b.select_value('SHOW x.y')).to eq('')
         expect(b.pin { raw_of(b) }).to equal(raw)
@@ -454,7 +454,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         conn = pool.lease_connection
         conn.execute(do_block)
 
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(setting(conn)).to eq('1')
         pool.release_connection
         expect(setting(b)).to be_blank
@@ -463,10 +463,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       it 'pins CALL', :aggregate_failures do
         conn = pool.lease_connection
         conn.execute('CREATE OR REPLACE PROCEDURE async_connection_pool_noop() LANGUAGE sql AS $$ SELECT 1 $$')
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
 
         conn.execute('CALL async_connection_pool_noop()')
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
       ensure
         pool.with_connection { |other| other.execute('DROP PROCEDURE IF EXISTS async_connection_pool_noop()') }
       end
@@ -474,7 +474,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       it 'pins a procedure created in pg_temp' do
         conn = pool.lease_connection
         conn.execute('CREATE PROCEDURE pg_temp.noop() LANGUAGE sql AS $$ SELECT 1 $$')
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
       end
 
       context 'with session_state: :raise' do
@@ -510,13 +510,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       it 'pins from get_advisory_lock until the matching release_advisory_lock', :aggregate_failures do
         expect(a.get_advisory_lock(4242)).to be(true)
         expect(a.get_advisory_lock(4242)).to be(true)
-        expect([a.pinned?, a.attached?]).to eq([true, true])
+        expect([a.raw_pinned?, a.attached?]).to eq([true, true])
 
         expect(a.release_advisory_lock(4242)).to be(true)
-        expect(a).to be_pinned
+        expect(a).to be_raw_pinned
 
         expect(a.release_advisory_lock(4242)).to be(true)
-        expect([a.pinned?, a.attached?]).to eq([false, false])
+        expect([a.raw_pinned?, a.attached?]).to eq([false, false])
         expect(capture_sql { b.select_value('SELECT 1') }).not_to include('DISCARD ALL')
         expect(advisory_locks).to eq(0)
       end
@@ -526,7 +526,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         other.get_advisory_lock(4242)
 
         expect(a.get_advisory_lock(4242)).to be(false)
-        expect(a).not_to be_pinned
+        expect(a).not_to be_raw_pinned
       ensure
         other&.release_advisory_lock(4242)
       end

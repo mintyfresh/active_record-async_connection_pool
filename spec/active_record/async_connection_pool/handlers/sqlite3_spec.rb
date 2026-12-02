@@ -173,7 +173,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
         conn = pool.lease_connection
         conn.execute("CREATE TEMP TABLE t (c) /* \xC8 */")
 
-        expect(conn).to be_pinned
+        expect(conn).to be_raw_pinned
         expect(conn.instance_variable_get(:@async_entry).tainted).to be(true)
       end
     end
@@ -225,7 +225,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
         inside = nil
         with_events('session_state.active_record_async_connection_pool', 'pin.active_record_async_connection_pool') do
           conn.disable_referential_integrity do
-            inside = [conn.attached?, conn.pinned?, conn.select_value('PRAGMA foreign_keys')]
+            inside = [conn.attached?, conn.raw_pinned?, conn.select_value('PRAGMA foreign_keys')]
           end
         end
 
@@ -301,7 +301,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
         with_events { conn.transaction(isolation: :read_uncommitted) { conn.select_value('SELECT 1') } }
 
         expect(events).to be_empty
-        expect(conn).not_to be_pinned
+        expect(conn).not_to be_raw_pinned
         expect(raw_pool.stat).to include(connections: 1, idle: 1)
       end
 
