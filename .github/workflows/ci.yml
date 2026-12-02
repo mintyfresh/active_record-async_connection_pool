@@ -11,13 +11,6 @@ jobs:
     name: Rubocop
     runs-on: ubuntu-latest
 
-    strategy:
-      matrix:
-        ruby:
-          - '3.3.13'
-          - '3.4.12'
-          - '4.0.10'
-
     steps:
     - uses: actions/checkout@v7
       with:
@@ -25,7 +18,7 @@ jobs:
     - name: Set up Ruby
       uses: ruby/setup-ruby@v1
       with:
-        ruby-version: ${{ matrix.ruby }}
+        ruby-version: '4.0.10'
         bundler-cache: true
     - name: Rubocop
       run: bin/rubocop --parallel
@@ -59,7 +52,7 @@ jobs:
   rspec_postgresql:
     name: RSpec (PostgreSQL)
     runs-on: ubuntu-latest
-    
+
     services:
       postgres:
         image: postgres:18
@@ -162,12 +155,12 @@ jobs:
         with:
           ruby-version: '4.0.10'
           bundler-cache: true
-      # The PostgreSQL client and sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from
-      # setup-ruby, as in the other jobs.
+      # The sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from setup-ruby, as in the
+      # other jobs.
       - name: Set up mise tools
         uses: jdx/mise-action@v3
         with:
-          install_args: postgres sqlite
+          install_args: sqlite
       - name: Rails adapter suite
         run: bin/rails-adapter-tests sqlite3
 
@@ -230,6 +223,14 @@ jobs:
           - sqlite3
           - postgresql
           - trilogy
+        # The .mise.toml tools each adapter's job installs: the CLI for inspecting its database when a run fails.
+        include:
+          - adapter: sqlite3
+            mise_tools: sqlite
+          - adapter: postgresql
+            mise_tools: postgres
+          - adapter: trilogy
+            mise_tools: ''
 
     # Each service starts only for its own adapter: an empty image skips it.
     services:
@@ -279,12 +280,12 @@ jobs:
         with:
           ruby-version: '4.0.10'
           bundler-cache: true
-      # The PostgreSQL client and sqlite3 CLI from .mise.toml, for inspecting the databases when a run fails. Ruby
-      # comes from setup-ruby, as in the other jobs.
+      # Ruby comes from setup-ruby, as in the other jobs.
       - name: Set up mise tools
+        if: matrix.mise_tools != ''
         uses: jdx/mise-action@v3
         with:
-          install_args: postgres sqlite
+          install_args: ${{ matrix.mise_tools }}
       - name: Falcon specs
         run: bin/rspec spec/falcon
       - name: Falcon server log
