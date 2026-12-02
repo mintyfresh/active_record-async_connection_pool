@@ -12,7 +12,7 @@ attaches a raw connection in `with_raw_connection` and detaches it when no trans
 Per-adapter `Handler` classes hold everything driver-specific: per-session state, cleanliness, reset and
 session-state detection.
 
-**Tech Stack:** Ruby >= 3.2, activerecord >= 8.1, pg, sqlite3, async (test only), RSpec, RuboCop, Tapioca (inline
+**Tech Stack:** Ruby >= 3.3, activerecord >= 8.1, pg, sqlite3, async (test only), RSpec, RuboCop, Tapioca (inline
 RBS signatures, as in the sibling gems).
 
 **Spec:** `docs/superpowers/specs/2026-12-02-active_record-async_connection_pool-design.md`
@@ -20,7 +20,7 @@ RBS signatures, as in the sibling gems).
 ## Global Constraints
 
 - Gem name `active_record-async_connection_pool`, namespace `ActiveRecord::AsyncConnectionPool`.
-- `required_ruby_version >= 3.2`, `add_dependency 'activerecord', '>= 8.1'`. No runtime dependency on `async`.
+- `required_ruby_version >= 3.3`, `add_dependency 'activerecord', '>= 8.1'`. No runtime dependency on `async`.
 - Layout, `.rubocop.yml`, `bin/`, CI shape, gemspec metadata and `# typed: true` + inline `#:` RBS signature style
   are copied from `~/Projects/active_record-atomic_counter`.
 - Opt-in per database config: with `raw_pool` absent or false, behavior is identical to stock ActiveRecord.
