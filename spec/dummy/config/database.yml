@@ -1,0 +1,21 @@
+default: &default
+  adapter: <%= ENV.fetch('DATABASE_ADAPTER', 'sqlite3') %>
+  encoding: <%= ENV.fetch('DATABASE_ENCODING', 'unicode') %>
+  pool: <%= ENV.fetch('RAILS_MAX_THREADS', 5) %>
+  timeout: 5000
+<% { host: 'DATABASE_HOST', port: 'DATABASE_PORT', username: 'DATABASE_USERNAME', password: 'DATABASE_PASSWORD' }.each do |key, env| %>
+<% if ENV[env].present? %>
+  <%= key %>: <%= ENV[env] %>
+<% end %>
+<% end %>
+
+development:
+  <<: *default
+  database: <%= ENV.fetch('DATABASE', 'storage/development.sqlite3') %>
+
+# Warning: The database defined as "test" will be erased and
+# re-generated from your development database when you run "rake".
+# Do not set this db to the same as development or production.
+test:
+  <<: *default
+  database: <%= ENV.fetch('DATABASE', 'storage/test.sqlite3') %>

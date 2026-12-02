@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+jobs:
+  rubocop:
+    name: Rubocop
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        ruby:
+          - '3.2.11'
+          - '3.3.13'
+          - '3.4.12'
+          - '4.0.10'
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Set up Ruby
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: ${{ matrix.ruby }}
+        bundler-cache: true
+    - name: Rubocop
+      run: bin/rubocop --parallel
+
+  rspec_sqlite:
+    name: RSpec (SQLite)
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        ruby:
+          - '3.2.11'
+          - '3.3.13'
+          - '3.4.12'
+          - '4.0.10'
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: RSpec
+        run: bin/rspec
+        env:
+          RAILS_ENV: test
+          DATABASE_ADAPTER: sqlite3
+
+  rspec_postgresql:
+    name: RSpec (PostgreSQL)
+    runs-on: ubuntu-latest
+    
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: async_connection_pool
+          POSTGRES_PASSWORD: async_connection_pool
+          POSTGRES_DB: async_connection_pool_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    strategy:
+      matrix:
+        ruby:
+          - '3.2.11'
+          - '3.3.13'
+          - '3.4.12'
+          - '4.0.10'
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: RSpec
+        run: bin/rspec
+        env:
+          RAILS_ENV: test
+          DATABASE_ADAPTER: postgresql
+          DATABASE: async_connection_pool_test
+          DATABASE_URL: postgres://async_connection_pool:async_connection_pool@localhost:5432/async_connection_pool_test
