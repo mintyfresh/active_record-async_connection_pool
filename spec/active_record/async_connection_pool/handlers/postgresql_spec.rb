@@ -66,6 +66,16 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'call myschema.p(1)',
       "-- c\nCALL p()",
       'SELECT 1; CALL p()',
+      "PREPARE/**/p AS SELECT 1",
+      "LISTEN/* c */c",
+      "RESET/**/ALL",
+      "CREATE TABLE pg_temp.t (c int)",
+      "CREATE UNLOGGED TABLE IF NOT EXISTS pg_temp.t (c int)",
+      "CREATE VIEW pg_temp . v AS SELECT 1",
+      "CREATE OR REPLACE FUNCTION pg_temp.f() RETURNS int AS 'SELECT 1' LANGUAGE sql",
+      "SELECT * INTO pg_temp.t FROM widgets",
+      "SELECT * INTO TABLE pg_temp.t FROM widgets",
+      "WITH w AS (SELECT 1) SELECT * INTO pg_temp.t FROM w",
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)
@@ -102,6 +112,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT recall FROM t',
       'UPDATE t SET dodo = 1',
       'SELECT 1 -- CALL p()',
+      "SELECT 'pg_temp.t'",
+      "INSERT INTO t VALUES ('CREATE TABLE pg_temp.t ()')",
+      "SELECT * FROM pg_temp.t",
+      "INSERT INTO pg_temp.t VALUES (1)",
+      "CREATE TABLE pg_temp.t () ON COMMIT DROP",
+      "SELECT 1 /* PREPARE p AS SELECT 1 */",
+      "SELECT 'LISTEN c'",
       "-- CALL p()\nSELECT 1",
     ].each do |sql|
       it "does not match #{sql.inspect}" do
@@ -445,10 +462,18 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
 
       it 'pins CALL', :aggregate_failures do
         conn = pool.lease_connection
-        conn.execute('CREATE PROCEDURE pg_temp.noop() LANGUAGE sql AS $$ SELECT 1 $$')
+        conn.execute('CREATE OR REPLACE PROCEDURE async_connection_pool_noop() LANGUAGE sql AS $$ SELECT 1 $$')
         expect(conn).not_to be_pinned
 
-        conn.execute('CALL pg_temp.noop()')
+        conn.execute('CALL async_connection_pool_noop()')
+        expect(conn).to be_pinned
+      ensure
+        pool.with_connection { |other| other.execute('DROP PROCEDURE IF EXISTS async_connection_pool_noop()') }
+      end
+
+      it 'pins a procedure created in pg_temp' do
+        conn = pool.lease_connection
+        conn.execute('CREATE PROCEDURE pg_temp.noop() LANGUAGE sql AS $$ SELECT 1 $$')
         expect(conn).to be_pinned
       end
 

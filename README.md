@@ -177,7 +177,8 @@ PostgreSQL:
 - `SET` (but not `SET LOCAL`, `SET TRANSACTION`, `SET CONSTRAINTS`), `RESET`, `set_config(..., false)` (anything but a
   literal `true` third argument)
 - `LISTEN`, `PREPARE` (but not `PREPARE TRANSACTION`), `LOAD`
-- `CREATE TEMP` objects (a table with `ON COMMIT DROP` is not state) and `SELECT/WITH ... INTO TEMP`
+- `CREATE TEMP` objects and objects created in `pg_temp` (a table with `ON COMMIT DROP` is not state), and
+  `SELECT/WITH ... INTO TEMP` or `INTO pg_temp.name`
 - `DECLARE ... WITH HOLD`
 - `pg_advisory_lock`, `pg_advisory_lock_shared` and the `pg_try_` forms (not the transaction-scoped `xact` forms)
 - `DO` and `CALL`, whatever they contain
@@ -216,6 +217,8 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
   that session state carries over.
 - SQLite blocks the thread during a query, so pooling there frees idle fibers' connections but queries don't overlap.
   Trilogy yields during a query. `mysql2` isn't supported.
+- Function calls are matched by their unquoted name: `SELECT "pg_advisory_lock"(1)` (a quoted identifier) and objects
+  created in a quoted `"pg_temp"` schema are not detected.
 - On MySQL, Rails' `quote_string` borrows a raw connection (it escapes through the driver).
 - MariaDB's `/*M!...*/` executable comments are lexed as code, as MySQL's `/*!...*/` are. On MySQL proper, `/*M!...*/`
   is an ordinary comment, so detection can read a statement hidden in one as a real statement and a crafted statement

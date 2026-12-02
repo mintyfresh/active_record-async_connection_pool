@@ -19,26 +19,30 @@ module ActiveRecord
         UNKNOWN = Object.new.freeze
 
         # Every pattern below needs one of these words, so most statements skip lexing.
-        HINT = /set|listen|prepare|temp|declare|advisory|load|do|call/i
+        HINT = /set|listen|prepare|temp|pg_temp|declare|advisory|load|do|call/i
 
-        SESSION_STATE_PATTERNS = [
-          /RESET\b/,
-          /LISTEN\b/,
-          /PREPARE\s+(?!TRANSACTION\b)/,
-          /LOAD\b/,
-        ].freeze
-
+        # Matched against the code view, where comments are a space, so `PREPARE/**/p` reads as `PREPARE p`.
+        #
         # `DO` and `CALL` run server-side code, whose dollar-quoted body is blanked, so they count whatever they do
         # (`SET`, `set_config(..., false)`, advisory locks, temp tables).
+        #
+        # An object created in `pg_temp` is a temp object, and `pg_temp` is searched first, so it would shadow a table
+        # of the same name for every fiber the raw connection serves next.
         #
         # Transaction-scoped forms (`SET LOCAL`, `pg_advisory_xact_lock`, `ON COMMIT DROP`, `set_config(..., true)`)
         # end with the transaction, so they are not session state. `set_config` matches unless its third argument is
         # the literal `true`.
         SESSION_STATE_CODE_PATTERNS = [
+          /\ARESET\b/,
+          /\ALISTEN\b/,
+          /\APREPARE\s+(?!TRANSACTION\b)/,
+          /\ALOAD\b/,
           /\ASET\s+(?!LOCAL\b|TRANSACTION\b|CONSTRAINTS\b)/,
           /\A(?:DO|CALL)\b/,
           /\ACREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s(?!.*\bON\s+COMMIT\s+DROP\b)/m,
+          /\ACREATE\s+(?:\w+\s+)*?pg_temp\s*\.(?!.*\bON\s+COMMIT\s+DROP\b)/m,
           /\A(?:SELECT|WITH)\b.*\bINTO\s+(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\b/m,
+          /\A(?:SELECT|WITH)\b.*(?<!\bINSERT )\bINTO\s+(?:UNLOGGED\s+)?(?:TABLE\s+)?pg_temp\s*\./m,
           /\ADECLARE\b.*?\bWITH\s+HOLD\b/m,
           /\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(/,
           /\bset_config\s*\((?![^,()]*,[^,()]*,\s*true\s*\))/,
@@ -70,11 +74,6 @@ module ActiveRecord
         #: () -> Symbol
         def sql_dialect
           :postgresql
-        end
-
-        #: () -> Array[Regexp | String]
-        def session_state_patterns
-          SESSION_STATE_PATTERNS
         end
 
         #: () -> Array[Regexp | String]
