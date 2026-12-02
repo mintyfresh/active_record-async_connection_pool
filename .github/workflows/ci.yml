@@ -153,6 +153,7 @@ jobs:
       PGPORT: 5432
       PGUSER: postgres
       PGPASSWORD: postgres
+      RAILS_SUITE_CREATE_PG_ROLE: 1
 
     steps:
       - uses: actions/checkout@v7

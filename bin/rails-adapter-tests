@@ -8,7 +8,7 @@
 # --baseline runs the same suite without the gem, to tell environment failures from the gem's. Rails is cloned
 # at the installed activerecord version into tmp/rails. TEST=test/cases/foo_test.rb and TESTOPTS pass through to
 # ActiveRecord's rake task. PostgreSQL defaults to the docker-compose server (127.0.0.1:5435); set PGHOST, PGPORT,
-# PGUSER and PGPASSWORD to use another.
+# PGUSER and PGPASSWORD to use another (the `postgres` role is then only created with RAILS_SUITE_CREATE_PG_ROLE=1).
 #
 # From a fresh checkout: `mise install` (Ruby, plus the PostgreSQL client and sqlite3 CLI from .mise.toml that the
 # structure dump tests run) and `docker compose up -d --wait`.
@@ -47,9 +47,15 @@ if [ "$adapter" = postgresql ]; then
   export PGHOST="${PGHOST:-127.0.0.1}" PGPORT="${PGPORT:-5435}"
   export PGUSER="${PGUSER:-async_connection_pool}" PGPASSWORD="${PGPASSWORD:-async_connection_pool}"
   (cd "$rails/activerecord" && bundle exec rake db:postgresql:build)
-  # The foreign table tests connect back through postgres_fdw as the server process's OS user, `postgres`.
+  # The foreign table tests connect back through postgres_fdw as the server process's OS user, `postgres`. The role
+  # is only created on this gem's docker server, or where RAILS_SUITE_CREATE_PG_ROLE=1 allows it.
   if [ "$(psql -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'postgres'")" != 1 ]; then
-    psql -d postgres -qc "CREATE ROLE postgres LOGIN SUPERUSER"
+    if { [ "$PGHOST" = 127.0.0.1 ] && [ "$PGPORT" = 5435 ]; } || [ "${RAILS_SUITE_CREATE_PG_ROLE:-}" = 1 ]; then
+      psql -d postgres -qc "CREATE ROLE postgres LOGIN SUPERUSER"
+    else
+      echo "Not creating the postgres role on $PGHOST:$PGPORT (set RAILS_SUITE_CREATE_PG_ROLE=1 to allow it);" \
+        "ForeignTableTest will fail without it." >&2
+    fi
   fi
 fi
 
