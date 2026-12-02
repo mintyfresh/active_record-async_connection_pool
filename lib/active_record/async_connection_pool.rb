@@ -5,6 +5,8 @@ require 'active_record'
 require 'active_record/async_connection_pool/version'
 require 'active_record/async_connection_pool/errors'
 require 'active_record/async_connection_pool/database_options'
+require 'active_record/async_connection_pool/raw_entry'
+require 'active_record/async_connection_pool/raw_pool'
 
 module ActiveRecord
   # Lets fibers share a small pool of physical database connections, attaching one to a fiber only while it runs

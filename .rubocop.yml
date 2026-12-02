@@ -108,7 +108,10 @@ Naming/RescuedExceptionsVariableName:
 RSpec/ExpectChange:
   EnforcedStyle: block
 
+# Concurrency specs drive multi-step hand-offs and assert several related facts.
 RSpec/ExampleLength:
+  Exclude:
+    - "spec/active_record/async_connection_pool/raw_pool_spec.rb"
   CountAsOne:
     - array
     - hash
@@ -117,6 +120,10 @@ RSpec/ExampleLength:
 
 RSpec/HookArgument:
   EnforcedStyle: each
+
+RSpec/MultipleExpectations:
+  Exclude:
+    - "spec/active_record/async_connection_pool/raw_pool_spec.rb"
 
 RSpec/NestedGroups:
   Max: 5

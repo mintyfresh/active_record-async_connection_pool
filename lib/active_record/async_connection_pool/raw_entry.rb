@@ -1,0 +1,53 @@
+# typed: true
+# frozen_string_literal: true
+
+module ActiveRecord
+  module AsyncConnectionPool
+    # A physical driver connection and the bookkeeping the raw pool and adapters keep about it.
+    class RawEntry
+      #: untyped
+      attr_reader :raw
+
+      # The adapter currently attached to this connection, if any.
+      #
+      #: untyped
+      attr_accessor :owner
+
+      #: Float
+      attr_reader :created_at
+
+      #: Float
+      attr_accessor :last_used_at
+
+      # Whether the owning adapter has pinned this connection to its fiber.
+      #
+      #: bool
+      attr_accessor :pinned
+
+      # Scratch space for the handler (statement pool, applied session settings, configured timezone).
+      #
+      #: Hash[Symbol, untyped]
+      attr_reader :state
+
+      #: (untyped raw) -> void
+      def initialize(raw)
+        @raw = raw
+        @owner = nil
+        @created_at = @last_used_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @pinned = false
+        @tainted = false
+        @state = {}
+      end
+
+      # A tainted connection is in an unknown state and is closed instead of reused.
+      #
+      #: () -> bool
+      attr_reader :tainted
+
+      #: () -> void
+      def taint!
+        @tainted = true
+      end
+    end
+  end
+end

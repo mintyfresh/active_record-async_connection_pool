@@ -1,0 +1,235 @@
+# typed: true
+# frozen_string_literal: true
+
+require 'active_record/async_connection_pool/raw_entry'
+
+module ActiveRecord
+  module AsyncConnectionPool
+    # A bounded pool of physical driver connections. Waiters block on a per-waiter `Thread::Queue`, which yields to
+    # the fiber scheduler, so it serves reactor fibers, threads and the reaper alike.
+    class RawPool
+      NOTIFICATION = 'wait.active_record_async_connection_pool'
+
+      # Handed to a waiter when a slot (not an entry) became free: the waiter builds the connection itself.
+      SLOT = Object.new.freeze
+      private_constant :SLOT
+
+      #: Integer
+      attr_reader :size
+
+      #: Numeric
+      attr_reader :checkout_timeout
+
+      #: (handler: untyped, size: Integer, checkout_timeout: Numeric) -> void
+      def initialize(handler:, size:, checkout_timeout:)
+        @handler = handler
+        @size = size
+        @checkout_timeout = checkout_timeout
+        @mutex = Thread::Mutex.new
+        @idle = [] #: Array[RawEntry]
+        @busy = [] #: Array[RawEntry]
+        @waiters = [] #: Array[Thread::Queue]
+        # Slots in use that are in neither list: connections being built, closed or health checked.
+        @reserved = 0
+      end
+
+      # Returns an idle entry, or builds one with the block while below `size`, or waits for one FIFO.
+      #
+      #: (?Numeric? timeout) { () -> untyped } -> RawEntry
+      def checkout(timeout = checkout_timeout, &build)
+        waiter = nil
+        @mutex.synchronize do
+          if (entry = @idle.pop)
+            @busy << entry
+            return entry
+          elsif in_use_count < size
+            @reserved += 1
+          else
+            waiter = Thread::Queue.new
+            @waiters << waiter
+          end
+        end
+
+        result = waiter ? await(waiter, timeout) : SLOT
+        return result unless result.equal?(SLOT)
+
+        build_entry(&build)
+      end
+
+      # Makes the entry idle, or hands it straight to the first waiter. Tainted entries are closed instead.
+      #
+      #: (RawEntry entry) -> void
+      def checkin(entry)
+        return remove(entry) if entry.tainted
+
+        entry.last_used_at = now
+        @mutex.synchronize do
+          if (waiter = @waiters.shift)
+            waiter << entry
+          else
+            @busy.delete(entry)
+            @idle << entry
+          end
+        end
+      end
+
+      # Closes the entry and frees its slot.
+      #
+      #: (RawEntry entry) -> void
+      def remove(entry)
+        @mutex.synchronize do
+          @busy.delete(entry)
+          @idle.delete(entry)
+          @reserved += 1
+        end
+        close_and_release(entry)
+      end
+
+      # Closes idle entries past `idle_timeout`, retires those older than `max_age`, and closes those that fail
+      # `healthy?` after sitting unused for longer than `keepalive`. Busy entries are never touched.
+      #
+      #: (idle_timeout: Numeric?, max_age: Numeric?, keepalive: Numeric?) -> void
+      def maintain(idle_timeout:, max_age:, keepalive:)
+        expired, checks = take_for_maintenance(idle_timeout, max_age, keepalive)
+
+        expired.each { |entry| close_and_release(entry, quiet: true) }
+        checks.each do |entry|
+          if healthy?(entry)
+            return_to_pool(entry)
+          else
+            close_and_release(entry, quiet: true)
+          end
+        end
+      end
+
+      # Drops every entry without closing it, for use after fork (the connections belong to the parent).
+      #
+      #: () -> void
+      def discard!
+        @mutex.synchronize do
+          @idle.clear
+          @busy.clear
+          @reserved = 0
+        end
+      end
+
+      #: () -> { size: Integer, busy: Integer, idle: Integer, waiting: Integer, pinned: Integer }
+      def stat
+        @mutex.synchronize do
+          { size:, busy: @busy.size, idle: @idle.size, waiting: @waiters.size, pinned: @busy.count(&:pinned) }
+        end
+      end
+
+    private
+
+      # Removes idle entries due for closing or a health check, keeping their slots reserved. Returns both lists.
+      #
+      #: (Numeric? idle_timeout, Numeric? max_age, Numeric? keepalive) -> [Array[RawEntry], Array[RawEntry]]
+      def take_for_maintenance(idle_timeout, max_age, keepalive)
+        @mutex.synchronize do
+          t = now
+          expired, rest = @idle.partition do |e|
+            (idle_timeout && t - e.last_used_at > idle_timeout) || (max_age && t - e.created_at > max_age)
+          end
+          checks = keepalive ? rest.select { |e| t - e.last_used_at > keepalive } : []
+          @idle -= expired + checks
+          @reserved += expired.size + checks.size
+          [expired, checks]
+        end
+      end
+
+      #: () -> Integer
+      def in_use_count = @idle.size + @busy.size + @reserved
+
+      #: () -> Float
+      def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      # Waits for an entry or a slot. If the wait times out as a hand-off lands, the hand-off is kept.
+      #
+      #: (Thread::Queue waiter, Numeric? timeout) -> untyped
+      def await(waiter, timeout)
+        started = now
+        payload = { wait_time: 0.0 }
+        ActiveSupport::Notifications.instrument(NOTIFICATION, payload) do
+          result = waiter.pop(timeout:)
+          result = abandon(waiter) if result.nil?
+          payload[:wait_time] = now - started
+          next result if result
+
+          raise ActiveRecord::ConnectionTimeoutError,
+                "could not obtain a raw connection within #{timeout} seconds " \
+                "(waited #{payload[:wait_time].round(3)} seconds); all #{size} raw connections are in use"
+        end
+      end
+
+      # Stops waiting after a timeout. Returns what was handed over in the meantime, if anything.
+      #
+      #: (Thread::Queue waiter) -> untyped
+      def abandon(waiter)
+        @mutex.synchronize do
+          next if @waiters.delete(waiter)
+
+          # Handed over while we were timing out: it is already in the queue, so take it.
+          waiter.pop
+        end
+      end
+
+      #: () { () -> untyped } -> RawEntry
+      def build_entry
+        entry = RawEntry.new(yield)
+        @mutex.synchronize do
+          @reserved -= 1
+          @busy << entry
+        end
+        entry
+      rescue Exception # rubocop:disable Lint/RescueException
+        release_slot
+        raise
+      end
+
+      # Reserved slot is no longer needed: give it to the first waiter, or free it.
+      #
+      #: () -> void
+      def release_slot
+        @mutex.synchronize do
+          if (waiter = @waiters.shift)
+            waiter << SLOT
+          else
+            @reserved -= 1
+          end
+        end
+      end
+
+      #: (RawEntry entry, ?quiet: bool) -> void
+      def close_and_release(entry, quiet: false)
+        @handler.close(entry.raw)
+      rescue StandardError
+        raise unless quiet
+      ensure
+        release_slot
+      end
+
+      # A kept-alive entry goes back to the first waiter if any arrived meanwhile, else idle.
+      #
+      #: (RawEntry entry) -> void
+      def return_to_pool(entry)
+        @mutex.synchronize do
+          @reserved -= 1
+          if (waiter = @waiters.shift)
+            @busy << entry
+            waiter << entry
+          else
+            @idle << entry
+          end
+        end
+      end
+
+      #: (RawEntry entry) -> bool
+      def healthy?(entry)
+        @handler.healthy?(entry.raw)
+      rescue StandardError
+        false
+      end
+    end
+  end
+end
