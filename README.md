@@ -217,6 +217,11 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
 - Private in-memory SQLite databases (`:memory:`, `mode=memory` without `cache=shared`) have a single raw connection,
   shared by every fiber. Closing it would delete the database, so a tainted one is kept, and a warning is logged once
   that session state carries over.
+- `recycle!` and `disconnect!` close idle raw connections, so, as in stock ActiveRecord, they close a private
+  in-memory SQLite database and its data is lost.
+- Only `:memory:` and `file:` URIs with `:memory:` or `mode=memory` count as private in-memory SQLite databases.
+  Other in-memory forms, such as `file:x?vfs=memdb`, are treated as files, so their connections may be closed and
+  reopened empty.
 - SQLite blocks the thread during a query, so pooling there frees idle fibers' connections but queries don't overlap.
   Trilogy yields during a query. `mysql2` isn't supported.
 - Function calls are matched by their unquoted name: `SELECT "pg_advisory_lock"(1)` (a quoted identifier) and objects
@@ -280,7 +285,7 @@ ActiveRecord's pool maintenance applies to the raw connections as well:
 | `max_age` (`retire_old_connections`) | retires idle raw connections older than that                                   |
 | `keepalive` (`keep_alive`)           | health checks idle raw connections unused for longer, closing unhealthy ones   |
 | `min_connections` (`preconnect`)     | opens raw connections up to the minimum, no further than `max_raw_connections` |
-| `recycle!`                           | marks the raw connections for replacement                                      |
+| `recycle!`                           | marks the raw connections for replacement (closes idle ones now)               |
 | `disconnect`, `discard!` (fork)      | closes the raw connections, or drops them without closing after fork           |
 
 Each hook applies only its own limit, so a reaper run health checks each idle raw connection at most once.

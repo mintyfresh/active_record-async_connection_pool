@@ -100,6 +100,8 @@ module ActiveRecord
       end
 
       # Marks the raw connections for replacement too: the adapters' own connection ages describe no raw connection.
+      # Idle ones are closed now, so, as with stock `recycle!` and `disconnect!`, a private in-memory SQLite database
+      # (whose only raw connection is idle between statements) is closed and its data lost.
       #
       #: () -> void
       def recycle!

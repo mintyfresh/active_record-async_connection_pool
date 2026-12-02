@@ -191,6 +191,11 @@ the attached raw connection. A detached adapter reports `connected?` as true (it
 `active?` as the raw pool's health. Every remaining direct access must be shown to run only while attached (for
 example `cancel_any_running_query`, which runs during rollback) or be overridden.
 
+Deviation (as built): a detached adapter's `active?` (and `verify!`) returns true, like `connected?`, rather than
+reporting the raw pool's health. A detached adapter holds no connection to be inactive, and pinging an idle raw
+connection from `active?` would take one from the pool for every caller (ActiveRecord's reaper and checkout checks among
+them); the raw pool's own health is kept by `keepalive` checks on idle raw connections and by the retry on attach.
+
 ### Waiting for a connection
 
 - The raw pool's wait queue must yield to the fiber scheduler and wake waiters in FIFO order.
