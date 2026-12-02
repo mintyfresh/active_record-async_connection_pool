@@ -109,7 +109,9 @@ module ActiveRecord
         raise NotImplementedError, "#{self.class.name}#healthy?"
       end
 
-      # Whether the statement leaves state in the database session that later statements may depend on.
+      # Whether the statement leaves state in the database session that later statements may depend on. `sql` may hold
+      # several statements; build this from `SessionState.matches?`. Not called for statements Rails or the handler
+      # issue themselves (`configure_connection`, `reset`).
       #
       #: (String _sql) -> bool
       def session_state_statement?(_sql)

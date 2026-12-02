@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'active_record/async_connection_pool/adapter_extension/attachment'
+require 'active_record/async_connection_pool/adapter_extension/detection'
 
 module ActiveRecord
   module AsyncConnectionPool
@@ -12,8 +13,10 @@ module ActiveRecord
       ATTACH = 'attach.active_record_async_connection_pool'
       DETACH = 'detach.active_record_async_connection_pool'
       PIN = 'pin.active_record_async_connection_pool'
+      SESSION_STATE = 'session_state.active_record_async_connection_pool'
 
       include Attachment
+      include Detection
 
       #: (*untyped args) -> void
       def initialize(*args)
@@ -191,11 +194,13 @@ module ActiveRecord
         end
       end
 
-      # The handle can be used for anything, so the raw connection stays pinned until the lease ends.
+      # The handle can be used for anything, so the raw connection stays pinned until the lease ends, and is tainted:
+      # its session state is unknown after, so it is reset or closed.
       #
       #: () -> untyped
       def raw_connection
         lease_pin!(:raw_connection)
+        @async_entry&.taint!
         super
       end
 
@@ -237,6 +242,21 @@ module ActiveRecord
       end
 
     private
+
+      # Every statement passes here, attached, before it reaches the driver.
+      #
+      #: (untyped raw_connection, String sql, *untyped, **untyped) -> untyped
+      def perform_query(raw_connection, sql, *, **)
+        async_detect_session_state(sql) if @async_entry && !@async_detection_disabled
+        super
+      end
+
+      # Rails sets this state itself, and undoes it on reconnect, so it is not session state to detect.
+      #
+      #: () -> untyped
+      def configure_connection
+        without_session_state_detection { super }
+      end
 
       #: (?allow_retry: bool, ?materialize_transactions: bool) { (untyped) -> untyped } -> untyped
       def with_raw_connection(allow_retry: false, materialize_transactions: true)

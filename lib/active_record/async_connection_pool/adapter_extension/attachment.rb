@@ -106,7 +106,7 @@ module ActiveRecord
         def async_returnable?(handler, entry)
           handler.release(self, entry)
           if entry.tainted || handler.options.reset_on_checkin?
-            return false unless handler.reset(self, entry)
+            return false unless without_session_state_detection { handler.reset(self, entry) }
 
             entry.clear_taint!
           end

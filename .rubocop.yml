@@ -115,6 +115,7 @@ RSpec/ExampleLength:
     - "spec/active_record/async_connection_pool/attach_detach_spec.rb"
     - "spec/active_record/async_connection_pool/fork_spec.rb"
     - "spec/active_record/async_connection_pool/failure_spec.rb"
+    - "spec/active_record/async_connection_pool/session_state_spec.rb"
   CountAsOne:
     - array
     - hash
@@ -130,6 +131,7 @@ RSpec/MultipleExpectations:
     - "spec/active_record/async_connection_pool/attach_detach_spec.rb"
     - "spec/active_record/async_connection_pool/fork_spec.rb"
     - "spec/active_record/async_connection_pool/failure_spec.rb"
+    - "spec/active_record/async_connection_pool/session_state_spec.rb"
 
 # Behavior specs that span the adapter and pool extensions are named for the behavior.
 RSpec/SpecFilePathFormat:
