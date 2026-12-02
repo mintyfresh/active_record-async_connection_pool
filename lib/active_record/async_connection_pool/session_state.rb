@@ -48,7 +48,7 @@ module ActiveRecord
         ),
         # `--` starts a comment only before whitespace, a control character or the end, so `1--1` is arithmetic.
         mysql: Dialect.new(
-          comments: [%r{/\*[!+]\d*}, %r{\*/}, /--(?=[\s\p{Cntrl}]|\z)[^\n]*/, /\#[^\n]*/], nested: false, dollar: false,
+          comments: [%r{/\*[!+]\d*}, %r{\*/}, /--(?=[ \p{Cntrl}]|\z)[^\n]*/, /\#[^\n]*/], nested: false, dollar: false,
           tokens: [/'(?:[^'\\]|\\.|'')*'?/m, /"(?:[^"\\]|\\.|"")*"?/m, BACKTICK]
         ),
       }.freeze
