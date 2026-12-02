@@ -128,6 +128,20 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
       end
     end
 
+    describe 'SQL that is not valid in its encoding' do
+      it 'runs, as the driver takes it' do
+        expect(pool.lease_connection.select_all("SELECT '\xC8'").rows.size).to eq(1)
+      end
+
+      it 'is still checked for session state', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.execute("CREATE TEMP TABLE t (c) /* \xC8 */")
+
+        expect(conn).to be_pinned
+        expect(conn.instance_variable_get(:@async_entry).tainted).to be(true)
+      end
+    end
+
     describe 'a raw connection removed in a transaction' do
       let(:raw_pool_config) { super().merge(timeout: 100) }
 
