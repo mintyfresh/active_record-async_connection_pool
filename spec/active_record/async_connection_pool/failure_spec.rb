@@ -1,0 +1,95 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+
+RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
+  include_context 'with a raw pool database'
+
+  let(:raw_pool) { pool.raw_pool }
+
+  it 'exception from the driver mid-statement closes the entry when clean? is false', :aggregate_failures do
+    allow(raw_pool.handler).to receive(:clean?).and_return(false)
+    conn = pool.lease_connection
+    allow(conn).to receive(:perform_query).and_raise(ActiveRecord::StatementInvalid, 'boom')
+
+    expect { conn.execute('SELECT 1') }.to raise_error(ActiveRecord::StatementInvalid, 'boom')
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat[:connections]).to eq(0)
+  end
+
+  it 'exception from the driver mid-statement returns the entry when clean? is true', :aggregate_failures do
+    conn = pool.lease_connection
+    expect { conn.execute('SELECT * FROM missing_table') }.to raise_error(ActiveRecord::StatementInvalid)
+
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(connections: 1, idle: 1)
+  end
+
+  it 'nested transactions detach only after the outermost commit', :aggregate_failures do
+    conn = pool.lease_connection
+    conn.transaction do
+      conn.transaction do
+        conn.execute('SELECT 1')
+      end
+
+      expect(conn).to be_attached
+    end
+
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(busy: 0, idle: 1)
+  end
+
+  it 'requires_new savepoint rollback keeps the connection attached', :aggregate_failures do
+    conn = pool.lease_connection
+    conn.transaction do
+      conn.execute('SELECT 1')
+      conn.transaction(requires_new: true) do
+        conn.execute('SELECT 1')
+        raise ActiveRecord::Rollback
+      end
+
+      expect(conn).to be_attached
+      expect(conn.select_value('SELECT 1')).to eq(1)
+    end
+
+    expect(conn).not_to be_attached
+  end
+
+  it 'exception in a transaction block rolls back and detaches', :aggregate_failures do
+    conn = pool.lease_connection
+    expect do
+      conn.transaction do
+        conn.execute('SELECT 1')
+        raise 'oops'
+      end
+    end.to raise_error('oops')
+
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(connections: 1, idle: 1)
+  end
+
+  it 'exception in after_commit callback still leaves the adapter detached', :aggregate_failures do
+    conn = pool.lease_connection
+    expect do
+      conn.transaction do
+        conn.execute('SELECT 1')
+        conn.current_transaction.after_commit { raise 'callback failed' }
+      end
+    end.to raise_error('callback failed')
+
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(busy: 0, idle: 1)
+  end
+
+  it 'with_connection non-sticky lease releases both adapter and raw on block exit', :aggregate_failures do
+    adapter = nil
+    pool.with_connection do |conn|
+      adapter = conn
+      conn.execute('SELECT 1')
+    end
+
+    expect(adapter).not_to be_attached
+    expect(pool.stat[:busy]).to eq(0)
+    expect(raw_pool.stat).to include(busy: 0, idle: 1)
+  end
+end
