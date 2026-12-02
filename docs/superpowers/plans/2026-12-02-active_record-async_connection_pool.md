@@ -467,6 +467,50 @@ git init && git add docs && git commit -m "Add design and implementation plan"
 
 - [ ] **Step 5: Commit** `git commit -m "Run Rails adapter suites in CI"`
 
+### Task 9b: Falcon app-server integration
+
+Added 2026-12-02 at the user's request. The spec calls for a Falcon-based integration test; Task 8 only drove fibers
+directly inside an Async reactor.
+
+**Files:**
+- Create: `spec/falcon_app/` (a minimal Rails app: `config/application.rb`, `config/database.yml`, routes, two
+  controllers, `config.ru`, `falcon.rb` if needed)
+- Create: `spec/falcon/falcon_server_spec.rb`, `spec/support/falcon_server.rb` (boots Falcon in a subprocess on a free
+  port, waits until it's ready, and tears it down)
+- Modify: `Gemfile` (test group: `falcon`, `async-http`), `.github/workflows/ci.yml` (a `falcon` job with an adapter
+  matrix)
+
+**Interfaces:**
+- Adapter selection: `DATABASE_ADAPTER` env var (`sqlite3` | `postgresql`; `trilogy` once Task 10 lands), plus the same
+  `DATABASE_*` env vars as `spec/dummy`. The app's database.yml sets `raw_pool: true`, `max_raw_connections: 2`, and
+  leaves the adapter pool at the gem's 1024 default.
+- The app sets `config.active_support.isolation_level = :fiber` in its own config, not in a test hook.
+- Endpoints:
+  - `GET /work`: query, then an outbound HTTP call to `GET /slow` (which sleeps 0.2s), then query; returns JSON.
+  - `GET /slow`: sleeps 0.2s, then returns 200.
+  - `GET /stream`: queries once, then streams SSE events every 0.5s for 3s without touching the database.
+  - `GET /_stats`: test-only; returns the pool's `stat` including `raw`.
+
+- [ ] **Step 1: Write failing specs** (run under each `DATABASE_ADAPTER`):
+  - **Requests:** 300 concurrent `/work` requests via an `async-http` client all return 200 with the expected body.
+  - **Concurrent load:** 100 `/stream` connections stay open while the 300 `/work` requests run; all streams deliver
+    every event.
+  - **Connection count:** sampled every 50ms during the run, it never exceeds 2.
+    - Postgres: count rows in `pg_stat_activity` for the app's `application_name`, queried from a separate connection
+      outside the app.
+    - SQLite: `/_stats` `raw.connections`.
+  - **Idle streams:** while only the 100 streams are open (after the `/work` burst finishes), `raw.busy == 0`, and
+    adapter-pool busy is at least 100 (streams hold leases but no raw connection).
+  - **No leaks:** after everything closes, `raw.busy == 0` and the adapter pool has no leased connections.
+- [ ] **Step 2: Run** `DATABASE_ADAPTER=sqlite3 bin/rspec spec/falcon` and the Postgres equivalent.
+  Expected: FAIL until the app and harness exist.
+- [ ] **Step 3: Implement the app and harness.** Fix any gem bug found in its owning lib file, with a regression
+  spec in the gem's suite.
+- [ ] **Step 4: Run each adapter 3 times.** Expected: PASS every time.
+- [ ] **Step 5: Add a CI job** with `matrix: adapter: [sqlite3, postgresql]`, using a Postgres service for the
+  postgresql leg.
+- [ ] **Step 6: Commit** `git commit -m "Add Falcon integration specs"`
+
 ### Task 10: MySQL (trilogy), conditional
 
 **Files:**
