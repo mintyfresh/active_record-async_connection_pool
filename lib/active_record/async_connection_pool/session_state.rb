@@ -30,11 +30,16 @@ module ActiveRecord
       DOLLAR_TAG = /(?<![\p{Alnum}_$])\$(?:[\p{Alpha}_][\p{Alnum}_]*)?\$/
       # Without these there is one statement and no comment to strip.
       SPLITTING = %r{;|--|/\*|\#}
+      # Without these there is also nothing quoted to blank.
+      QUOTING = %r{;|--|/\*|[\#'"`$\[]}
+      # What quoted text becomes in the code view.
+      BLANK = "''"
 
       DIALECTS = {
-        # Rails turns `standard_conforming_strings` on, so only `E'...'` strings take backslash escapes.
+        # Rails turns `standard_conforming_strings` on, so only `E'...'` strings take backslash escapes. A `--` comment
+        # ends at a carriage return as well as a line feed.
         postgresql: Dialect.new(
-          comments: [/--[^\n]*/], nested: true, dollar: true,
+          comments: [/--[^\n\r]*/], nested: true, dollar: true,
           tokens: [/(?<![\p{Alnum}_$])[Ee]'(?:[^'\\]|\\.|'')*'?/m, SINGLE, DOUBLE]
         ),
         sqlite: Dialect.new(
@@ -52,6 +57,7 @@ module ActiveRecord
       DIALECT_NAMES = [*DIALECTS.keys, :any].freeze
 
       @anchored = Concurrent::Map.new
+      @unanchored = Concurrent::Map.new
 
       class << self
         # The statements in `sql`, split on `;` outside quotes and comments, each stripped of leading comments and
@@ -75,41 +81,86 @@ module ActiveRecord
         def matches?(sql, patterns, dialect:)
           return false if patterns.empty?
 
-          anchored = patterns.map { |pattern| anchor(pattern) }
+          anchored = patterns.map { |pattern| compile(@anchored, pattern, '\A') }
           statements(sql, dialect:).any? { |statement| anchored.any? { |pattern| pattern.match?(statement) } }
+        end
+
+        # The statements in `sql` as `statements` splits them, with only their code left: each string, quoted
+        # identifier and dollar-quoted string becomes `''`, and each run of whitespace or comments a single space. A
+        # pattern matched against this view cannot match text inside quotes or comments.
+        #
+        #: (String sql, dialect: Symbol) -> Array[String]
+        def code(sql, dialect:)
+          return DIALECTS.keys.flat_map { |name| code(sql, dialect: name) }.uniq if dialect == :any
+
+          rules = DIALECTS.fetch(dialect) { raise ArgumentError, "unknown SQL dialect: #{dialect.inspect}" }
+          return [sql.strip].reject(&:empty?) unless sql.match?(QUOTING)
+
+          scan(StringScanner.new(sql, fixed_anchor: true), rules, code: String.new(encoding: sql.encoding))
+        end
+
+        # Whether any pattern matches anywhere in the code of any statement in `sql`, ignoring case. Patterns are not
+        # anchored; `\A` anchors one at the start of a statement.
+        #
+        #: (String sql, Array[Regexp | String] patterns, dialect: Symbol) -> bool
+        def code_matches?(sql, patterns, dialect:)
+          return false if patterns.empty?
+
+          compiled = patterns.map { |pattern| compile(@unanchored, pattern, '') }
+          code(sql, dialect:).any? { |statement| compiled.any? { |pattern| pattern.match?(statement) } }
         end
 
       private
 
-        #: (Regexp | String pattern) -> Regexp
-        def anchor(pattern)
-          @anchored.compute_if_absent(pattern) do
+        #: (Concurrent::Map cache, Regexp | String pattern, String prefix) -> Regexp
+        def compile(cache, pattern, prefix)
+          cache.compute_if_absent(pattern) do
             source, options = pattern.is_a?(Regexp) ? [pattern.source, pattern.options] : [Regexp.escape(pattern), 0]
             options = (options & (Regexp::EXTENDED | Regexp::MULTILINE)) | Regexp::IGNORECASE
-            Regexp.new("\\A(?:#{source})", options).freeze
+            Regexp.new("#{prefix}(?:#{source})", options).freeze
           end
         end
 
-        #: (StringScanner scanner, Dialect rules) -> Array[String]
-        def scan(scanner, rules)
+        # With `code`, statements are built from the code view into that buffer, rather than sliced from the SQL.
+        #
+        #: (StringScanner scanner, Dialect rules, ?code: String?) -> Array[String]
+        def scan(scanner, rules, code: nil)
           result = [] #: Array[String]
           start = nil #: Integer?
           until scanner.eos?
             position = scanner.pos
             if scanner.skip(/;/)
-              add_statement(result, scanner.string, start, position)
+              add_statement(result, scanner.string, start, position, code)
               start = nil
-            elsif !skip_space_or_comment?(scanner, rules)
-              skip_token(scanner, rules)
+            elsif skip_space_or_comment?(scanner, rules)
+              code << ' ' if code && start
+            else
               start ||= position
+              append_token(scanner, rules, code)
             end
           end
-          add_statement(result, scanner.string, start, scanner.pos)
+          add_statement(result, scanner.string, start, scanner.pos, code)
         end
 
-        #: (Array[String] result, String sql, Integer? start, Integer finish) -> Array[String]
-        def add_statement(result, sql, start, finish)
-          result << sql.byteslice(start, finish - start).rstrip if start
+        # Skips one token, adding it to the code view, blanked if quoted.
+        #
+        #: (StringScanner scanner, Dialect rules, String? code) -> void
+        def append_token(scanner, rules, code)
+          position = scanner.pos
+          quoted = skip_token_quoted?(scanner, rules)
+          code << (quoted ? BLANK : scanner.string.byteslice(position, scanner.pos - position)) if code
+        end
+
+        #: (Array[String] result, String sql, Integer? start, Integer finish, String? code) -> Array[String]
+        def add_statement(result, sql, start, finish, code)
+          return result unless start
+
+          if code
+            result << code.rstrip
+            code.clear
+          else
+            result << sql.byteslice(start, finish - start).rstrip
+          end
           result
         end
 
@@ -134,14 +185,15 @@ module ActiveRecord
         end
 
         # Skips one string, quoted identifier, dollar-quoted string, word or run of other text. An unterminated quote
-        # runs to the end.
+        # runs to the end. True when the token was quoted.
         #
-        #: (StringScanner scanner, Dialect rules) -> void
-        def skip_token(scanner, rules)
-          return if rules.tokens.any? { |token| scanner.skip(token) }
-          return if rules.dollar && skip_dollar_quoted?(scanner)
+        #: (StringScanner scanner, Dialect rules) -> bool
+        def skip_token_quoted?(scanner, rules)
+          return true if rules.tokens.any? { |token| scanner.skip(token) }
+          return true if rules.dollar && skip_dollar_quoted?(scanner)
 
           scanner.skip(WORD) || scanner.skip(OTHER) || scanner.getch
+          false
         end
 
         #: (StringScanner scanner) -> bool

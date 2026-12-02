@@ -139,6 +139,62 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
         end
       end
     end
+
+    # PostgreSQL ends a `--` comment at a carriage return as well as a line feed.
+    %i[postgresql any].each do |dialect|
+      it "ends a line comment at a carriage return as #{dialect}" do
+        expect(matches?("SELECT 1 -- x\r; SET x = 1", dialect:)).to be(true)
+      end
+    end
+  end
+
+  describe '.code' do
+    def code(sql, dialect: :postgresql)
+      described_class.code(sql, dialect:)
+    end
+
+    it 'blanks strings, quoted identifiers and dollar-quoted strings' do
+      expect(code(%q(SELECT 'a;b', "c d", $x$ e $x$, E'\\'' FROM t; SET y = 1)))
+        .to eq(["SELECT '', '', '', '' FROM t", 'SET y = 1'])
+    end
+
+    it 'turns comments into a space' do
+      expect(code("SET/* c */LOCAL x = 1 -- t\n; SELECT 1")).to eq(['SET LOCAL x = 1', 'SELECT 1'])
+    end
+
+    it 'leaves plain SQL as it is' do
+      expect(code('SELECT pg_try_advisory_lock(1)')).to eq(['SELECT pg_try_advisory_lock(1)'])
+    end
+
+    it 'reads the SQL as every dialect with :any' do
+      expect(code('SELECT `a` FROM t', dialect: :any)).to include("SELECT '' FROM t", 'SELECT `a` FROM t')
+    end
+  end
+
+  describe '.code_matches?' do
+    def code_matches?(sql, dialect: :postgresql, patterns: [/\bpg_advisory_lock\s*\(/])
+      described_class.code_matches?(sql, patterns, dialect:)
+    end
+
+    it 'matches anywhere in a statement, ignoring case' do
+      expect(code_matches?('SELECT * FROM jobs WHERE PG_ADVISORY_LOCK(id)')).to be(true)
+    end
+
+    {
+      'string'               => "INSERT INTO t VALUES ('call pg_advisory_lock(1)')",
+      'quoted identifier'    => 'SELECT "pg_advisory_lock(1)" FROM t',
+      'dollar-quoted string' => 'SELECT $$pg_advisory_lock(1)$$',
+      'line comment'         => 'SELECT 1 -- pg_advisory_lock(1)',
+      'block comment'        => 'SELECT 1 /* pg_advisory_lock(1) */',
+    }.each do |where, sql|
+      it "does not match inside a #{where}" do
+        expect(code_matches?(sql)).to be(false)
+      end
+    end
+
+    it 'is false without patterns' do
+      expect(code_matches?('SELECT pg_advisory_lock(1)', patterns: [])).to be(false)
+    end
   end
 
   describe 'adapter detection' do
