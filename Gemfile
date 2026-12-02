@@ -21,3 +21,8 @@ gem 'rubocop-rspec', require: false
 gem 'rubocop-rspec_rails', require: false
 gem 'sqlite3', '~> 2.1'
 gem 'tapioca', require: false
+
+group :test do
+  gem 'async-http'
+  gem 'falcon'
+end

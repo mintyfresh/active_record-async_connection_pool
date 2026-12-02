@@ -172,3 +172,60 @@ jobs:
           install_args: postgres sqlite
       - name: Rails adapter suite
         run: bin/rails-adapter-tests postgresql
+
+  falcon:
+    name: Falcon (${{ matrix.adapter }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter:
+          - sqlite3
+          - postgresql
+
+    # Each service starts only for its own adapter: an empty image skips it.
+    services:
+      postgres:
+        image: ${{ matrix.adapter == 'postgresql' && 'postgres:18' || '' }}
+        env:
+          POSTGRES_USER: async_connection_pool
+          POSTGRES_PASSWORD: async_connection_pool
+          POSTGRES_DB: async_connection_pool_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    # Shared by every adapter: SQLite ignores the server settings, and each server listens on its default port.
+    env:
+      MISE_DISABLE_TOOLS: ruby
+      RAILS_ENV: test
+      DATABASE_ADAPTER: ${{ matrix.adapter }}
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_USERNAME: async_connection_pool
+      DATABASE_PASSWORD: async_connection_pool
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0.10'
+          bundler-cache: true
+      # The PostgreSQL client and sqlite3 CLI from .mise.toml, for inspecting the databases when a run fails. Ruby
+      # comes from setup-ruby, as in the other jobs.
+      - name: Set up mise tools
+        uses: jdx/mise-action@v3
+        with:
+          install_args: postgres sqlite
+      - name: Falcon specs
+        run: bin/rspec spec/falcon
+      - name: Falcon server log
+        if: failure()
+        run: tail -n 200 tmp/falcon_server.log

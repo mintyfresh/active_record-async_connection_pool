@@ -11,3 +11,6 @@
 
 /Gemfile.lock
 /.superpowers/
+/spec/falcon_app/storage/
+/spec/falcon_app/log/
+/spec/falcon_app/tmp/

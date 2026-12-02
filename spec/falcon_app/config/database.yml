@@ -1,0 +1,32 @@
+# The Falcon integration app: two raw connections behind the gem's default adapter pool. The adapter comes from
+# DATABASE_ADAPTER, so CI runs the app once per adapter.
+default: &default
+  adapter: <%= ENV.fetch('DATABASE_ADAPTER', 'sqlite3') %>
+  encoding: <%= ENV.fetch('DATABASE_ENCODING', 'unicode') %>
+  raw_pool: true
+  max_raw_connections: 2
+  # Lets the specs count this app's PostgreSQL connections in pg_stat_activity.
+  application_name: async_connection_pool_falcon
+  timeout: 5000
+<% { host: 'DATABASE_HOST', port: 'DATABASE_PORT', username: 'DATABASE_USERNAME', password: 'DATABASE_PASSWORD' }.each do |key, env| %>
+<% if ENV[env].present? %>
+  <%= key %>: <%= ENV[env] %>
+<% end %>
+<% end %>
+  # SQLite gets a file database: an in-memory one would be limited to a single raw connection.
+<% if ENV['DATABASE'].present? %>
+  database: <%= ENV['DATABASE'] %>
+<% elsif ENV.fetch('DATABASE_ADAPTER', 'sqlite3') == 'sqlite3' %>
+  database: <%= Rails.root.join('storage/falcon.sqlite3') %>
+<% else %>
+  database: async_connection_pool_test
+<% end %>
+
+development:
+  <<: *default
+
+test:
+  <<: *default
+
+production:
+  <<: *default
