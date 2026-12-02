@@ -428,6 +428,32 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       end
     end
 
+    describe 'a statement timed out inside a transaction' do
+      after(:each) { ActiveRecord::Base.connection.execute("DELETE FROM widgets WHERE name = 'lost-commit'") }
+
+      it 'refuses COMMIT when the timeout is rescued', :aggregate_failures do
+        committed = false
+        Sync do |task|
+          expect do
+            a.transaction do
+              a.execute("INSERT INTO widgets (name) VALUES ('lost-commit')")
+              a.current_transaction.after_commit { committed = true }
+              begin
+                task.with_timeout(0.05) { a.select_value('SELECT pg_sleep(5)') }
+              rescue Async::TimeoutError, ActiveRecord::StatementInvalid
+                nil
+              end
+            end
+          end.to raise_error(ActiveRecord::ConnectionFailed, /transaction was lost/)
+        end
+
+        expect(committed).to be(false)
+        expect(ActiveRecord::Base.connection.select_value(<<~SQL.squish)).to eq(0)
+          SELECT count(*) FROM widgets WHERE name = 'lost-commit'
+        SQL
+      end
+    end
+
     describe 'a stopped fiber' do
       it 'removes the raw connection its statement was running on', :aggregate_failures do
         a

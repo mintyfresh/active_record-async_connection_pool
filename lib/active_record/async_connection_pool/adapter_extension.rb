@@ -100,19 +100,10 @@ module ActiveRecord
 
       #: () -> void
       def release_lease_pins! # :nodoc:
+        async_forget_lost_transaction
         return if @async_lease_pins.empty?
 
         @async_lease_pins.clear
-        async_sync_pinned
-        async_detach_if_idle
-      end
-
-      # Releases one lease pin before the lease ends, eg. once the last advisory lock is released.
-      #
-      #: (Symbol reason) -> void
-      def release_lease_pin!(reason) # :nodoc:
-        return unless @async_lease_pins.delete(reason)
-
         async_sync_pinned
         async_detach_if_idle
       end
@@ -238,6 +229,7 @@ module ActiveRecord
       #
       #: () -> untyped
       def commit_db_transaction
+        async_refuse_lost_commit!
         result = super
         @async_in_transaction = false
         async_detach_if_idle

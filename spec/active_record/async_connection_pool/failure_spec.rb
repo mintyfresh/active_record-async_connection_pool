@@ -82,6 +82,41 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
       expect(conn.select_value('SELECT 1')).to eq(1)
     end
 
+    [false, true].each do |savepoint|
+      it "refuses COMMIT once the interrupt is rescued#{' in a savepoint' if savepoint}", :aggregate_failures do
+        conn.execute('CREATE TABLE t (id integer)')
+        committed = false
+        counting_attaches do
+          expect do
+            conn.transaction do
+              conn.execute('INSERT INTO t VALUES (1)')
+              conn.current_transaction.after_commit { committed = true }
+              rescued = lambda do
+                interrupt_next_statement
+                conn.execute('SELECT 1')
+              rescue interrupt
+                allow(conn).to receive(:perform_query).and_call_original
+              end
+              savepoint ? conn.transaction(requires_new: true) { rescued.call } : rescued.call
+            end
+          end.to raise_error(ActiveRecord::ConnectionFailed, /transaction was lost/)
+        end
+
+        expect(attaches.size).to eq(1)
+        expect(committed).to be(false)
+        expect(pool.with_connection { |other| other.select_value('SELECT count(*) FROM t') }).to eq(0)
+      end
+    end
+
+    it 'forgets a lost transaction when the lease ends', :aggregate_failures do
+      conn.instance_variable_set(:@async_transaction_lost, true)
+      conn.instance_variable_set(:@async_in_transaction, true)
+      pool.release_connection
+
+      expect(conn.instance_variable_get(:@async_transaction_lost)).to be(false)
+      expect(conn.instance_variable_get(:@async_in_transaction)).to be(false)
+    end
+
     it 'refuses further statements in the lost transaction', :aggregate_failures do
       expect do
         conn.transaction do

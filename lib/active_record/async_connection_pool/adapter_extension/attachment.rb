@@ -7,6 +7,16 @@ module ActiveRecord
       # Moving a raw connection into and out of an adapter, with the bookkeeping that describes the physical
       # connection (`@verified`, `@last_activity`, `@connected_since`) moving with it.
       module Attachment
+        # Releases one lease pin before the lease ends, eg. once the last advisory lock is released.
+        #
+        #: (Symbol reason) -> void
+        def release_lease_pin!(reason) # :nodoc:
+          return unless @async_lease_pins.delete(reason)
+
+          async_sync_pinned
+          async_detach_if_idle
+        end
+
       private
 
         #: () -> void
@@ -163,7 +173,32 @@ module ActiveRecord
           return unless @async_transaction_lost
           return @async_transaction_lost = false unless open_transactions.positive?
 
-          raise ActiveRecord::ConnectionFailed.new(
+          raise async_transaction_lost_error
+        end
+
+        # ActiveRecord pops the transaction before `COMMIT`, so no transaction looks open here: without this, `COMMIT`
+        # would go to another raw connection and report success for writes the database rolled back.
+        # `within_new_transaction` turns the error into a failed transaction, so `after_commit` callbacks do not run.
+        #
+        #: () -> void
+        def async_refuse_lost_commit!
+          return unless @async_transaction_lost
+
+          async_forget_lost_transaction
+          raise async_transaction_lost_error
+        end
+
+        # The lease is over (or the commit refused), so the lost transaction cannot leak into what comes next.
+        #
+        #: () -> void
+        def async_forget_lost_transaction
+          @async_transaction_lost = false
+          @async_in_transaction = false unless @async_entry
+        end
+
+        #: () -> ActiveRecord::ConnectionFailed
+        def async_transaction_lost_error
+          ActiveRecord::ConnectionFailed.new(
             'the transaction was lost when its raw connection was removed after an interrupted statement',
             connection_pool: @pool
           )
