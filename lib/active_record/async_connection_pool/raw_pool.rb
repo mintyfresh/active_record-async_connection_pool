@@ -29,9 +29,15 @@ module ActiveRecord
       #: Integer
       attr_reader :statement_generation
 
-      #: (handler: untyped, size: Integer, checkout_timeout: Numeric) -> void
-      def initialize(handler:, size:, checkout_timeout:)
+      # The ActiveRecord pool that owns the raw pool, if any, is named in timeout errors.
+      #
+      #: untyped
+      attr_reader :pool
+
+      #: (handler: untyped, size: Integer, checkout_timeout: Numeric, ?pool: untyped) -> void
+      def initialize(handler:, size:, checkout_timeout:, pool: nil)
         @handler = handler
+        @pool = pool
         @size = size
         @checkout_timeout = checkout_timeout
         @statement_generation = 0
@@ -212,10 +218,18 @@ module ActiveRecord
           payload[:wait_time] = now - started
           next result if result
 
-          raise ActiveRecord::ConnectionTimeoutError,
-                "could not obtain a raw connection within #{timeout} seconds " \
-                "(waited #{payload[:wait_time].round(3)} seconds); all #{size} raw connections are in use"
+          raise ActiveRecord::ConnectionTimeoutError.new(timeout_message(timeout, payload[:wait_time]),
+                                                         connection_pool: @pool)
         end
+      end
+
+      #: (Numeric? timeout, Float wait_time) -> String
+      def timeout_message(timeout, wait_time)
+        message = "could not obtain a raw connection within #{timeout} seconds (waited #{wait_time.round(3)} " \
+                  "seconds); all #{size} raw connections are in use"
+        return message unless (pool = @pool)
+
+        "#{message} (database: #{pool.db_config.name}, role: #{pool.role}, shard: #{pool.shard})"
       end
 
       # Pops the hand-off. If interrupted (task stop, Timeout, Thread#raise), leaves the queue and returns anything

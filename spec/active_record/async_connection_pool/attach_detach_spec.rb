@@ -48,6 +48,22 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(raw_pool.stat[:idle]).to eq(1)
   end
 
+  it 'names the pool in the raw connection timeout', :aggregate_failures do
+    conn = pool.lease_connection
+    conn.transaction do
+      conn.execute('SELECT 1')
+      error = begin
+        in_other_thread { |other| other.execute('SELECT 1') }
+      rescue ActiveRecord::ConnectionTimeoutError => e
+        e
+      end
+
+      expect(error.message).to match(/raw connection/)
+      expect(error.message).to include("database: #{pool.db_config.name}", 'role: writing', 'shard: default')
+      expect(error.connection_pool).to equal(pool)
+    end
+  end
+
   it 'adapter stays attached for a materialized transaction', :aggregate_failures do
     conn = pool.lease_connection
     conn.transaction do

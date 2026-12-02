@@ -22,7 +22,7 @@ module ActiveRecord
 
         @max_connections = options.adapter_pool_size || @max_connections
         @async_raw_pool = RawPool.new(handler:, size: handler.max_raw_connections(options.max_raw_connections),
-                                      checkout_timeout: @checkout_timeout)
+                                      checkout_timeout: @checkout_timeout, pool: self)
         async_warn_small_adapter_pool
       end
 
