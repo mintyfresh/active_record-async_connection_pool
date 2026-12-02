@@ -109,13 +109,29 @@ module ActiveRecord
         raise NotImplementedError, "#{self.class.name}#healthy?"
       end
 
-      # Whether the statement leaves state in the database session that later statements may depend on. `sql` may hold
-      # several statements; build this from `SessionState.matches?`. Not called for statements Rails or the handler
-      # issue themselves (`configure_connection`, `reset`).
+      # How the database lexes quotes and comments, for `SessionState`: `:postgresql`, `:sqlite`, `:mysql`, or `:any`
+      # to read SQL as all of them would.
       #
-      #: (String _sql) -> bool
-      def session_state_statement?(_sql)
-        false
+      #: () -> Symbol
+      def sql_dialect
+        :any
+      end
+
+      # Patterns for statements that leave state in the database session, matched case-insensitively at the start of
+      # each statement.
+      #
+      #: () -> Array[Regexp | String]
+      def session_state_patterns
+        []
+      end
+
+      # Whether the statement leaves state in the database session that later statements may depend on. `sql` may hold
+      # several statements. Not called for statements Rails or the handler issue themselves (`configure_connection`,
+      # `reset`).
+      #
+      #: (String sql) -> bool
+      def session_state_statement?(sql)
+        SessionState.matches?(sql, session_state_patterns, dialect: sql_dialect)
       end
     end
   end

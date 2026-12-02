@@ -4,95 +4,139 @@ require 'rails_helper'
 
 RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
   describe '.statements' do
+    def statements(sql, dialect: :postgresql)
+      described_class.statements(sql, dialect:)
+    end
+
     it 'splits on semicolons outside single quotes' do
-      expect(described_class.statements("SELECT 'a;b'; SET x = 1")).to eq(["SELECT 'a;b'", 'SET x = 1'])
+      expect(statements("SELECT 'a;b'; SET x = 1")).to eq(["SELECT 'a;b'", 'SET x = 1'])
     end
 
     it 'keeps doubled single quotes inside the string' do
-      expect(described_class.statements("SELECT 'it''s;'; SET x = 1")).to eq(["SELECT 'it''s;'", 'SET x = 1'])
+      expect(statements("SELECT 'it''s;'; SET x = 1")).to eq(["SELECT 'it''s;'", 'SET x = 1'])
     end
 
     it 'does not split inside double-quoted identifiers' do
-      expect(described_class.statements('SELECT "a;""b" FROM t')).to eq(['SELECT "a;""b" FROM t'])
+      expect(statements('SELECT "a;""b" FROM t')).to eq(['SELECT "a;""b" FROM t'])
     end
 
     it 'strips leading line comments' do
-      expect(described_class.statements("-- SET x\nSELECT 1")).to eq(['SELECT 1'])
+      expect(statements("-- SET x\nSELECT 1")).to eq(['SELECT 1'])
     end
 
     it 'strips leading block comments, nested ones included' do
-      expect(described_class.statements('/* a /* ; */ b */ SET x = 1; /* c */ SELECT 1'))
-        .to eq(['SET x = 1', 'SELECT 1'])
+      expect(statements('/* a /* ; */ b */ SET x = 1; /* c */ SELECT 1')).to eq(['SET x = 1', 'SELECT 1'])
     end
 
     it 'does not split inside comments' do
-      expect(described_class.statements("SELECT 1 -- ; SET x = 1\n")).to eq(['SELECT 1 -- ; SET x = 1'])
+      expect(statements("SELECT 1 -- ; SET x = 1\n")).to eq(['SELECT 1 -- ; SET x = 1'])
     end
 
     it 'does not split inside dollar-quoted strings' do
-      expect(described_class.statements('SELECT $$;$$')).to eq(['SELECT $$;$$'])
+      expect(statements('SELECT $$;$$')).to eq(['SELECT $$;$$'])
     end
 
     it 'does not split inside tagged dollar-quoted strings' do
-      expect(described_class.statements('SELECT $fn$ $$; SET x $fn$; SET y = 1'))
-        .to eq(['SELECT $fn$ $$; SET x $fn$', 'SET y = 1'])
+      expect(statements('SELECT $fn$ $$; SET x $fn$; SET y = 1')).to eq(['SELECT $fn$ $$; SET x $fn$', 'SET y = 1'])
     end
 
     it 'treats a dollar sign inside an identifier as part of it' do
-      expect(described_class.statements('SELECT a$b$ FROM t; SET x = 1')).to eq(['SELECT a$b$ FROM t', 'SET x = 1'])
+      expect(statements('SELECT a$b$ FROM t; SET x = 1')).to eq(['SELECT a$b$ FROM t', 'SET x = 1'])
     end
 
     it 'treats positional parameters as plain text' do
-      expect(described_class.statements('SELECT $1; SET x = $2')).to eq(['SELECT $1', 'SET x = $2'])
+      expect(statements('SELECT $1; SET x = $2')).to eq(['SELECT $1', 'SET x = $2'])
     end
 
     it 'drops empty statements' do
-      expect(described_class.statements(" ; SELECT 1;;\n")).to eq(['SELECT 1'])
+      expect(statements(" ; SELECT 1;;\n")).to eq(['SELECT 1'])
     end
 
     it 'keeps an unterminated string to the end' do
-      expect(described_class.statements("SELECT 'a; SET x = 1")).to eq(["SELECT 'a; SET x = 1"])
+      expect(statements("SELECT 'a; SET x = 1")).to eq(["SELECT 'a; SET x = 1"])
+    end
+
+    it 'does not nest block comments in SQLite' do
+      expect(statements('/* /* */ SET x = 1; /* */ */', dialect: :sqlite)).to eq(['SET x = 1', '*/'])
+    end
+
+    it 'runs the content of MySQL executed comments' do
+      expect(statements('/*!40101 SET x = 1 */; SELECT 1', dialect: :mysql)).to eq(['SET x = 1 */', 'SELECT 1'])
+    end
+
+    it 'reads the SQL as every dialect with :any' do
+      expect(statements("SELECT 'a\\'; SET x = 1'",
+                        dialect: :any)).to include('SET x = 1\'', "SELECT 'a\\'; SET x = 1'")
+    end
+
+    it 'rejects an unknown dialect' do
+      expect { statements('SELECT 1', dialect: :oracle) }.to raise_error(ArgumentError, /oracle/)
     end
   end
 
   describe '.matches?' do
-    it 'is false when the pattern only appears inside a string' do
-      expect(described_class.matches?("SELECT 'SET x = 1'", [/SET /])).to be(false)
+    def matches?(sql, dialect:, patterns: [/SET /, /LISTEN /])
+      described_class.matches?(sql, patterns, dialect:)
     end
 
     it 'is true when any statement starts with a pattern' do
-      expect(described_class.matches?('SELECT 1; SET x = 1', [/SET /])).to be(true)
+      expect(matches?('SELECT 1; SET x = 1', dialect: :postgresql)).to be(true)
     end
 
     it 'is case-insensitive and anchored' do
-      expect([described_class.matches?('set x = 1', [/SET /]), described_class.matches?('RESET x', [/SET /])])
+      expect([matches?('set x = 1', dialect: :postgresql), matches?('RESET x', dialect: :postgresql)])
         .to eq([true, false])
     end
 
     it 'accepts string patterns' do
-      expect(described_class.matches?('/* c */ listen foo', ['LISTEN '])).to be(true)
+      expect(matches?('/* c */ listen foo', dialect: :postgresql, patterns: ['LISTEN '])).to be(true)
     end
 
     it 'is true after a leading comment' do
-      expect(described_class.matches?("-- note\nSET x = 1", [/SET /])).to be(true)
+      expect(matches?("-- note\nSET x = 1", dialect: :postgresql)).to be(true)
     end
 
-    # Dialect syntax the scanner does not model must not hide a statement: a `;` it swallows still splits.
+    it 'is false without patterns' do
+      expect(matches?('SET x = 1', dialect: :any, patterns: [])).to be(false)
+    end
+
+    # Each is dangerous where the dialect's own lexing differs from the others'. All must also match under :any.
     {
-      'a dollar sign in an identifier'            => 'SELECT a$b$ FROM t; SET x = 1',
-      'a PostgreSQL escape string'                => "SELECT E'\\''; SET search_path = evil",
-      'a MySQL backslash-escaped quote'           => "SELECT 'O\\'Brien'; SET @x = 1",
-      'a backslash ending a standard string'      => "SELECT 'a\\'; SET x = 1'",
-      'a block comment that does not nest'        => '/* /* */ SET x = 1',
-      'a backquoted identifier with a quote'      => "SELECT `it's`; SET x = 1",
-      'a bracketed identifier with a quote'       => "SELECT [it's]; SET x = 1",
-      'a leading hash comment'                    => "# note\nSET x = 1",
-      'a hash comment with a quote'               => "SELECT 1 # it's\n; SET x = 1",
-      'a MySQL executed comment'                  => '/*!40101 SET x = 1 */',
-      'arithmetic that looks like a line comment' => 'SELECT 1--1; SET x = 1',
-    }.each do |description, sql|
-      it "is true after #{description}" do
-        expect(described_class.matches?(sql, [/SET /])).to be(true)
+      "SELECT E'\\''; SET search_path = evil" => %i[postgresql],
+      'SELECT a$b$ FROM t; SET x = 1'         => %i[postgresql],
+      "SELECT 'a\\'; SET x = 1'"              => %i[postgresql sqlite],
+      "SELECT 'O\\'Brien'; SET @x = 1"        => %i[mysql],
+      '/* /* */ SET x = 1'                    => %i[mysql sqlite],
+      '/* /* */ SET x = 1; /* */ */'          => %i[mysql sqlite],
+      "SELECT `it's`; SET x = 1"              => %i[mysql sqlite],
+      "SELECT [it's]; SET x = 1"              => %i[sqlite],
+      "# note\nSET x = 1"                     => %i[mysql],
+      "SELECT 1 # it's\n; SET x = 1"          => %i[mysql],
+      '/*! SET x = 1 */'                      => %i[mysql],
+      '/*!40101 SET x = 1 */'                 => %i[mysql],
+      'SELECT 1--1; SET x = 1'                => %i[mysql],
+    }.each do |sql, dialects|
+      [*dialects, :any].each do |dialect|
+        it "is true for #{sql.inspect} as #{dialect}" do
+          expect(matches?(sql, dialect:)).to be(true)
+        end
+      end
+    end
+
+    # Each only mentions a keyword, in a string or comment, in every dialect where it is well-formed.
+    all = %i[postgresql sqlite mysql]
+    {
+      "INSERT INTO t (body) VALUES ('hello; set the table')" => all,
+      "SELECT 1 -- done; listen later\n"                     => all,
+      'SELECT 1 -- done; listen later'                       => all,
+      "SELECT 'SET x = 1'"                                   => all,
+      %q(INSERT INTO t (body) VALUES ('{"a":"x\"; set y"}')) => %i[postgresql sqlite],
+      %q(INSERT INTO t (body) VALUES ('O\'Brien; set y'))    => %i[mysql],
+    }.each do |sql, dialects|
+      dialects.each do |dialect|
+        it "is false for #{sql.inspect} as #{dialect}" do
+          expect(matches?(sql, dialect:)).to be(false)
+        end
       end
     end
   end
@@ -125,9 +169,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
     let(:stub_handler) do
       recorder = self.recorder
       Module.new do
-        define_method(:session_state_statement?) do |sql|
-          ActiveRecord::AsyncConnectionPool::SessionState.matches?(sql, [/SET /])
-        end
+        define_method(:session_state_patterns) { [/SET /] }
 
         define_method(:adopt) do |adapter, entry|
           super(adapter, entry)
@@ -169,6 +211,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
 
         expect(conn).not_to be_pinned
         expect(raw_pool.stat).to include(connections: 0, busy: 0)
+      end
+
+      it "matches with the handler's SQL dialect" do
+        allow(described_class).to receive(:matches?).and_call_original
+        lease.execute('SET x = 1')
+
+        expect(described_class).to have_received(:matches?).with('SET x = 1', [/SET /], dialect: :sqlite)
       end
 
       it 'logs a warning naming the statement and pin' do

@@ -15,6 +15,11 @@ module ActiveRecord
           adapter.instance_variable_set(:@statements, statements)
         end
 
+        #: () -> Symbol
+        def sql_dialect
+          :sqlite
+        end
+
         #: (untyped adapter, RawEntry _entry) -> void
         def release(adapter, _entry)
           adapter.instance_variable_set(:@statements, nil)
