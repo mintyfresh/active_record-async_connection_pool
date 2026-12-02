@@ -104,6 +104,13 @@ module ActiveRecord
         raise NotImplementedError, "#{self.class.name}#close"
       end
 
+      # Closes the raw connection of an entry the raw pool is done with, given the state kept with it.
+      #
+      #: (RawEntry entry) -> void
+      def close_entry(entry)
+        close(entry.raw)
+      end
+
       # Whether the raw pool may close the idle entry for `idle_timeout` or `max_age`. Health checks apply regardless.
       #
       #: (RawEntry _entry) -> bool

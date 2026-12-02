@@ -18,6 +18,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
       end
 
       def close(raw) = @closed << raw
+      def close_entry(entry) = close(entry.raw)
       def healthy?(_raw) = healthy
       def expirable?(_entry) = expirable
     end.new

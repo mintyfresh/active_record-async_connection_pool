@@ -128,6 +128,25 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
       end
     end
 
+    describe 'a raw connection removed in a transaction' do
+      let(:raw_pool_config) { super().merge(timeout: 100) }
+
+      # SQLite only closes a connection once its statements are finalized, so with cached statements the removed raw
+      # connection would keep its transaction, and its lock on the database, open.
+      it 'releases its lock on the database, even with prepared statements cached', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.execute('CREATE TABLE locked (c)')
+        expect(conn.select_all('SELECT ?', 'SQL', [1], preparable: true).rows).to eq([[1]])
+        conn.transaction do
+          conn.materialize_transactions
+          conn.reconnect!(restore_transactions: true)
+          conn.execute('INSERT INTO locked VALUES (2)')
+        end
+
+        expect(conn.select_values('SELECT c FROM locked')).to eq([2])
+      end
+    end
+
     describe '#encoding' do
       it 'uses the raw connection while it is attached', :aggregate_failures do
         conn = pool.lease_connection

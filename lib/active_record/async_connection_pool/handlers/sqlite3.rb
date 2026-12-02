@@ -148,6 +148,16 @@ module ActiveRecord
           raw.close unless raw.closed?
         end
 
+        # SQLite defers closing a connection until its statements are finalized, and until then the connection keeps
+        # any open transaction and its lock on the database, so the cached statements are finalized first.
+        #
+        #: (RawEntry entry) -> void
+        def close_entry(entry)
+          entry.state.delete(:statements)&.clear unless entry.raw.closed?
+        ensure
+          super
+        end
+
         #: (untyped raw) -> bool
         def healthy?(raw)
           return false if raw.closed?

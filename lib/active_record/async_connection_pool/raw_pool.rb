@@ -266,7 +266,7 @@ module ActiveRecord
 
       #: (RawEntry entry, ?quiet: bool) -> void
       def close_and_release(entry, quiet: false)
-        @handler.close(entry.raw)
+        @handler.close_entry(entry)
       rescue StandardError
         raise unless quiet
       ensure
