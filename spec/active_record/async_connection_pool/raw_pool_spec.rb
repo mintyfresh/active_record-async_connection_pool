@@ -262,6 +262,27 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
     expect(busy).not_to be_nil
   end
 
+  it 'closes idle entries on recycle!, and busy ones when they are checked in', :aggregate_failures do
+    busy = checkout
+    idle = checkout
+    pool.checkin(idle)
+    pool.recycle!
+    expect(handler.closed).to eq([idle.raw])
+    expect(pool.stat).to include(connections: 1, busy: 1)
+
+    pool.checkin(busy)
+    expect(handler.closed).to eq([idle.raw, busy.raw])
+    expect(pool.stat).to include(connections: 0)
+  end
+
+  it 'does not retire entries built after recycle!' do
+    pool.recycle!
+    entry = checkout
+    pool.checkin(entry)
+    expect(handler.closed).to be_empty
+    expect(pool.stat[:idle]).to eq(1)
+  end
+
   it 'keeps an entry whose taint was cleared' do
     entry = checkout
     entry.taint!

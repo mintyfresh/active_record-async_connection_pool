@@ -23,7 +23,7 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age_with_jitter
   reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_explicit_retirement
-  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+  reason: asserts connected? and connection_age on a detached adapter; the age lives on the raw connection (by design). recycle! itself is covered in the gem suite: it closes idle raw connections and retires attached ones at detach (attach_detach_spec, raw_pool_spec)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_keepalive
   reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_keepalive_with_jitter
@@ -45,7 +45,7 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age_with_jitter
   reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_explicit_retirement
-  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+  reason: asserts connected? and connection_age on a detached adapter; the age lives on the raw connection (by design). recycle! itself is covered in the gem suite: it closes idle raw connections and retires attached ones at detach (attach_detach_spec, raw_pool_spec)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_keepalive
   reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_keepalive_with_jitter

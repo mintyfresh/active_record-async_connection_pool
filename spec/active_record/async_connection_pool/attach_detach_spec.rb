@@ -233,6 +233,21 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
 
       expect(raw_pool.stat[:connections]).to eq(0)
     end
+
+    it 'recycle! closes idle raw connections, and attached ones once they detach', :aggregate_failures do
+      conn = pool.lease_connection
+      conn.transaction do
+        conn.execute('SELECT 1')
+        attached = conn.instance_variable_get(:@async_entry)
+        pool.recycle!
+        expect(raw_pool.stat).to include(connections: 1, busy: 1)
+        expect(conn.instance_variable_get(:@async_entry)).to equal(attached)
+      end
+
+      expect(raw_pool.stat[:connections]).to eq(0)
+      expect(conn.select_value('SELECT 1')).to eq(1)
+      expect(raw_pool.stat).to include(connections: 1, idle: 1)
+    end
   end
 
   it 'reconnect! while detached keeps a lazy transaction and attaches nothing', :aggregate_failures do

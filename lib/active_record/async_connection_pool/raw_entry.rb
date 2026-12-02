@@ -36,6 +36,7 @@ module ActiveRecord
         @created_at = @last_used_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         @pinned = false
         @tainted = false
+        @retired = false
         @state = {}
       end
 
@@ -47,6 +48,16 @@ module ActiveRecord
       #: () -> void
       def taint!
         @tainted = true
+      end
+
+      # A retired connection is closed when it is next checked in, as by `ConnectionPool#recycle!`.
+      #
+      #: () -> bool
+      attr_reader :retired
+
+      #: () -> void
+      def retire!
+        @retired = true
       end
 
       # For a handler that reset the connection to a known state.

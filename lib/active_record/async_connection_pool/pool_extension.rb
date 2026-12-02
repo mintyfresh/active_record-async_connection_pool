@@ -87,6 +87,15 @@ module ActiveRecord
         raw_pool&.disconnect!
       end
 
+      # Marks the raw connections for replacement too: the adapters' own connection ages describe no raw connection.
+      #
+      #: () -> void
+      def recycle!
+        super
+      ensure
+        raw_pool&.recycle! unless discarded?
+      end
+
       #: () -> void
       def reap
         super

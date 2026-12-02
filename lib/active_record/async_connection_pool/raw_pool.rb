@@ -66,11 +66,11 @@ module ActiveRecord
         build_entry(&build)
       end
 
-      # Makes the entry idle, or hands it straight to the first waiter. Tainted entries are closed instead.
+      # Makes the entry idle, or hands it straight to the first waiter. Tainted and retired entries are closed instead.
       #
       #: (RawEntry entry) -> void
       def checkin(entry)
-        return remove(entry) if entry.tainted
+        return remove(entry) if entry.tainted || entry.retired
 
         entry.last_used_at = now
         @mutex.synchronize do
@@ -149,6 +149,14 @@ module ActiveRecord
           taken
         end
         expired.each { |entry| close_and_release(entry, quiet: true) }
+      end
+
+      # Retires every open entry, as if past `max_age`: idle ones are closed now, busy ones when checked in.
+      #
+      #: () -> void
+      def recycle!
+        @mutex.synchronize { @busy.each(&:retire!) }
+        disconnect!
       end
 
       # `size` is the limit and `connections` the number open, as in ActiveRecord's `ConnectionPool#stat`.
