@@ -2,6 +2,7 @@
 
 Rails.application.routes.draw do
   get 'work', to: 'demo#work'
+  get 'work_unleased', to: 'demo#work_unleased'
   get 'slow', to: 'demo#slow'
   get 'stream', to: 'demo#stream'
   get '_stats', to: 'stats#show'

@@ -1,15 +1,15 @@
 # frozen_string_literal: true
 
 # The endpoints the Falcon specs drive. Since Rails 7.2 a model query borrows a connection only for that query, so
-# the endpoints that query lease one for the whole request, as an app calling `ActiveRecord::Base.connection` does:
+# most endpoints that query lease one for the whole request, as an app calling `ActiveRecord::Base.connection` does:
 # the lease outlives each query, but a raw connection is attached only while one runs. The executor returns the
-# lease when Falcon closes the response body.
+# lease when Falcon closes the response body. /work_unleased takes Rails' own per-query path instead.
 class DemoController < ApplicationController
   SLOW_SECONDS = 0.2
   STREAM_EVENTS = 6
   STREAM_INTERVAL = 0.5
 
-  before_action :lease_connection, except: :slow
+  before_action :lease_connection, except: %i[slow work_unleased]
 
   # A query, an outbound HTTP call back into this server, then a different query (so the query cache cannot answer
   # it).
@@ -19,6 +19,11 @@ class DemoController < ApplicationController
     count = FalconItem.count
 
     render json: { names:, slow:, count: }
+  end
+
+  # The same work, with each query borrowing a connection only while it runs.
+  def work_unleased
+    work
   end
 
   def slow

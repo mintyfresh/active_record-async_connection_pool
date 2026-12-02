@@ -5,7 +5,8 @@ require_relative '../support/falcon_server'
 require_relative '../support/falcon_load'
 
 # The gem under a real Falcon server and a real Rails request lifecycle (executor, query cache, streamed bodies):
-# 100 open SSE streams and a burst of 300 requests, each holding an adapter lease, share two raw connections.
+# 100 open SSE streams and a burst of 300 requests, each holding an adapter lease, plus 100 that borrow one per query,
+# share two raw connections.
 # Excluded from the default run; run with `bin/rspec spec/falcon`.
 RSpec.describe 'Falcon app server', :falcon do # rubocop:disable RSpec/DescribeClass
   # One server boot and one load run, which every example below inspects.
@@ -31,6 +32,12 @@ RSpec.describe 'Falcon app server', :falcon do # rubocop:disable RSpec/DescribeC
     responses = result.work.map { |(status, body)| [status, status == 200 ? JSON.parse(body) : body] }
 
     expect(responses.tally).to eq([200, expected_work] => FalconLoad::WORK_REQUESTS)
+  end
+
+  it "answers every concurrent /work_unleased request, on Rails' per-query borrowing" do
+    responses = result.unleased_work.map { |(status, body)| [status, status == 200 ? JSON.parse(body) : body] }
+
+    expect(responses.tally).to eq([200, expected_work] => FalconLoad::UNLEASED_WORK_REQUESTS)
   end
 
   it 'keeps every stream open through the /work burst and delivers all its events' do

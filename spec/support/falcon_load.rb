@@ -1,25 +1,26 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative 'falcon_observers'
 
-# Drives a FalconServer: opens long-lived SSE streams, runs a burst of /work requests while they stream, and samples
-# the server's physical connection count every 50ms throughout, from outside the server's request path.
+# Drives a FalconServer: opens long-lived SSE streams, runs a burst of /work and /work_unleased requests while they
+# stream, and samples the server's physical connection count every 50ms throughout, from outside the server's request
+# path.
 class FalconLoad
   STREAMS = 100
   WORK_REQUESTS = 300
+  UNLEASED_WORK_REQUESTS = 100
   SAMPLE_INTERVAL = 0.05
   STREAM_EVENTS = 6
-  # The app's PostgreSQL application_name (spec/falcon_app/config/database.yml).
-  APPLICATION_NAME = 'async_connection_pool_falcon'
 
-  Result = Struct.new(:work, :streams, :samples, :idle_samples, :idle_finished_at, :work_finished_at,
+  Result = Struct.new(:work, :unleased_work, :streams, :samples, :idle_samples, :idle_finished_at, :work_finished_at,
                       :final_stats, keyword_init: true)
   Stream = Struct.new(:status, :events, :opened_at, :first_event_at, :closed_at, keyword_init: true)
   Sample = Struct.new(:at, :connections, :stats, keyword_init: true)
 
   def initialize(server, adapter: ENV.fetch('DATABASE_ADAPTER', 'sqlite3'))
     @server = server
-    @adapter = adapter
+    @observer_class = FalconObservers.for(adapter)
   end
 
   def run
@@ -28,15 +29,12 @@ class FalconLoad
 
     Sync do |task|
       # Opens the connections concurrently, as separate clients would, rather than one at a time.
-      client = Async::HTTP::Client.new(Async::HTTP::Endpoint.parse(@server.url), concurrency: STREAMS + WORK_REQUESTS)
+      concurrency = STREAMS + WORK_REQUESTS + UNLEASED_WORK_REQUESTS
+      client = Async::HTTP::Client.new(Async::HTTP::Endpoint.parse(@server.url), concurrency:)
       run_with(task, client)
     ensure
       client&.close
     end
-  end
-
-  def postgresql?
-    @adapter == 'postgresql'
   end
 
 private
@@ -50,7 +48,7 @@ private
     stream_tasks = Array.new(STREAMS) { task.async { read_stream(client) } }
     task.with_timeout(30) { @streams_open.wait while @opened < STREAMS }
 
-    work = Array.new(WORK_REQUESTS) { task.async { request(client, '/work') } }.map(&:wait)
+    work, unleased_work = burst(task, client)
     work_finished_at = monotonic
 
     idle_samples = sample_idle(client)
@@ -58,8 +56,15 @@ private
     streams = stream_tasks.map(&:wait)
     sampler.stop
 
-    Result.new(work:, streams:, samples:, idle_samples:, idle_finished_at:, work_finished_at:,
+    Result.new(work:, unleased_work:, streams:, samples:, idle_samples:, idle_finished_at:, work_finished_at:,
                final_stats: settled_stats(client))
+  end
+
+  # Sends the /work and /work_unleased requests all at once, and returns their responses.
+  def burst(task, client)
+    work = Array.new(WORK_REQUESTS) { task.async { request(client, '/work') } }
+    unleased = Array.new(UNLEASED_WORK_REQUESTS) { task.async { request(client, '/work_unleased') } }
+    [work.map(&:wait), unleased.map(&:wait)]
   end
 
   # Counts the stream as open once its response headers arrive, which the app sends after its query.
@@ -104,11 +109,12 @@ private
     end
   end
 
+  # Counts connections with the adapter's server-side observer when it has one, otherwise from /_stats.
   def sample_forever(client, samples)
-    observer = pg_observer if postgresql?
+    observer = @observer_class&.new
     loop do
       stat = stats(client)
-      connections = observer ? pg_connections(observer) : stat.dig(:raw, :connections) || stat[:connections]
+      connections = observer ? observer.connections : stat.dig(:raw, :connections) || stat[:connections]
       samples << Sample.new(at: monotonic, connections:, stats: stat)
       sleep SAMPLE_INTERVAL
     end
@@ -125,20 +131,6 @@ private
 
       sleep SAMPLE_INTERVAL
     end
-  end
-
-  def pg_observer
-    require 'pg'
-
-    PG.connect(host: ENV.fetch('DATABASE_HOST', 'localhost'), port: ENV.fetch('DATABASE_PORT', 5432),
-               user: ENV.fetch('DATABASE_USERNAME', nil), password: ENV.fetch('DATABASE_PASSWORD', nil),
-               dbname: ENV.fetch('DATABASE', 'async_connection_pool_test'),
-               application_name: "#{APPLICATION_NAME}_observer")
-  end
-
-  def pg_connections(observer)
-    observer.exec_params('SELECT count(*) FROM pg_stat_activity WHERE application_name = $1',
-                         [APPLICATION_NAME]).getvalue(0, 0).to_i
   end
 
   def monotonic
