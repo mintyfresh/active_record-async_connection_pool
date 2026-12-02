@@ -58,6 +58,14 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'DECLARE c NO SCROLL CURSOR WITH  HOLD FOR SELECT 1',
       "LOAD 'auto_explain'",
       'SELECT 1; SET x.y = 1',
+      "DO $$ BEGIN PERFORM set_config('x.y', '1', false); END $$",
+      'do $body$ BEGIN PERFORM 1; END $body$',
+      'DO LANGUAGE plpgsql $$ BEGIN NULL; END $$',
+      "/* c */ -- d\n  DO $$ BEGIN NULL; END $$",
+      'CALL p()',
+      'call myschema.p(1)',
+      "-- c\nCALL p()",
+      'SELECT 1; CALL p()',
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)
@@ -88,6 +96,13 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'PREPARE TRANSACTION $$t$$',
       'DECLARE c CURSOR FOR SELECT 1',
       'SELECT 1',
+      "SELECT 'DO $$ x $$'",
+      "SELECT 'CALL p()'",
+      'SELECT done FROM t',
+      'SELECT recall FROM t',
+      'UPDATE t SET dodo = 1',
+      'SELECT 1 -- CALL p()',
+      "-- CALL p()\nSELECT 1",
     ].each do |sql|
       it "does not match #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(false)
@@ -212,7 +227,16 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         ActiveRecord.db_warnings_action = saved || :ignore
       end
 
-      def warn_sql(message) = "DO $$ BEGIN RAISE WARNING '#{message}'; END $$"
+      before(:each) do
+        ActiveRecord::Base.connection.execute(<<~SQL.squish)
+          CREATE OR REPLACE FUNCTION async_pool_warn(message text) RETURNS int LANGUAGE plpgsql
+          AS $$ BEGIN RAISE WARNING '%', message; RETURN 1; END $$
+        SQL
+      end
+
+      after(:each) { ActiveRecord::Base.connection.execute('DROP FUNCTION IF EXISTS async_pool_warn(text)') }
+
+      def warn_sql(message) = "SELECT async_pool_warn('#{message}')"
 
       def pending_warnings(conn) = conn.instance_variable_get(:@notice_receiver_sql_warnings)
 
@@ -398,6 +422,43 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       end
 
       def set_statements(pattern, &) = capture_sql(&).grep(pattern)
+    end
+
+    describe 'DO blocks and CALL' do
+      let(:do_block) { "DO $$ BEGIN PERFORM set_config('app.x', '1', false); END $$" }
+
+      def setting(conn) = conn.select_value("SELECT current_setting('app.x', true)")
+
+      it 'pins a DO block, then resets the raw connection when the lease ends', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.execute(do_block)
+
+        expect(conn).to be_pinned
+        expect(setting(conn)).to eq('1')
+        pool.release_connection
+        expect(setting(b)).to be_blank
+      end
+
+      it 'pins CALL', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.execute('CREATE PROCEDURE pg_temp.noop() LANGUAGE sql AS $$ SELECT 1 $$')
+        expect(conn).not_to be_pinned
+
+        conn.execute('CALL pg_temp.noop()')
+        expect(conn).to be_pinned
+      end
+
+      context 'with session_state: :raise' do
+        let(:raw_pool_config) { super().merge(session_state: :raise) }
+
+        it 'raises before the DO block runs' do
+          expect { a.execute(do_block) }.to raise_error(ActiveRecord::AsyncConnectionPool::UnpinnedSessionStateError)
+        end
+
+        it 'raises on CALL' do
+          expect { a.execute('CALL p()') }.to raise_error(ActiveRecord::AsyncConnectionPool::UnpinnedSessionStateError)
+        end
+      end
     end
 
     describe '#reset' do

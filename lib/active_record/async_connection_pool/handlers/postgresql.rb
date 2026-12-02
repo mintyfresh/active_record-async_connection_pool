@@ -19,7 +19,7 @@ module ActiveRecord
         UNKNOWN = Object.new.freeze
 
         # Every pattern below needs one of these words, so most statements skip lexing.
-        HINT = /set|listen|prepare|temp|declare|advisory|load/i
+        HINT = /set|listen|prepare|temp|declare|advisory|load|do|call/i
 
         SESSION_STATE_PATTERNS = [
           /RESET\b/,
@@ -28,11 +28,15 @@ module ActiveRecord
           /LOAD\b/,
         ].freeze
 
+        # `DO` and `CALL` run server-side code, whose dollar-quoted body is blanked, so they count whatever they do
+        # (`SET`, `set_config(..., false)`, advisory locks, temp tables).
+        #
         # Transaction-scoped forms (`SET LOCAL`, `pg_advisory_xact_lock`, `ON COMMIT DROP`, `set_config(..., true)`)
         # end with the transaction, so they are not session state. `set_config` matches unless its third argument is
         # the literal `true`.
         SESSION_STATE_CODE_PATTERNS = [
           /\ASET\s+(?!LOCAL\b|TRANSACTION\b|CONSTRAINTS\b)/,
+          /\A(?:DO|CALL)\b/,
           /\ACREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s(?!.*\bON\s+COMMIT\s+DROP\b)/m,
           /\A(?:SELECT|WITH)\b.*\bINTO\s+(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\b/m,
           /\ADECLARE\b.*?\bWITH\s+HOLD\b/m,
