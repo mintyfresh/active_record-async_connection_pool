@@ -133,13 +133,16 @@ module ActiveRecord
 
             desired = @schema_search_path
             @schema_search_path = nil
+            @async_pg_configured = nil
             @async_pg_configuring = true
             begin
               super
               @async_pg_configured = raw_pool.handler.configuration(self)
             ensure
               @async_pg_configuring = false
-              @schema_search_path = desired if desired
+              # Without its own value, the adapter takes the search path the session really has (`variables:` may
+              # override `schema_search_path:`).
+              @schema_search_path = desired || @async_pg_configured&.dig(:settings, :search_path) || @schema_search_path
             end
             raw_pool.handler.configured(self, @async_entry) if @async_entry
           end

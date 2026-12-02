@@ -28,6 +28,7 @@ module ActiveRecord
         @async_building = false
         @async_in_transaction = false
         @async_detection_disabled = false
+        @async_transaction_lost = false
       end
 
       # Whether a raw connection is attached right now.
@@ -245,7 +246,7 @@ module ActiveRecord
 
       #: () -> untyped
       def rollback_db_transaction
-        super
+        super unless async_lost_transaction_rolled_back?
       ensure
         @async_in_transaction = false
         async_detach_if_idle(transaction_over: true)
@@ -273,6 +274,7 @@ module ActiveRecord
         return super if @async_building || !async_raw_pool
 
         @lock.synchronize do
+          async_check_transaction_lost!
           async_attach! unless @async_entry
           async_hold { async_in_flight { super } }
         end

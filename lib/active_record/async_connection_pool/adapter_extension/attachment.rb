@@ -128,8 +128,45 @@ module ActiveRecord
           yield
         rescue Exception => error # rubocop:disable Lint/RescueException
           entry = @async_entry
-          async_drop(entry) if entry && async_interrupted?(error, entry)
+          if entry && async_interrupted?(error, entry)
+            async_lose_transaction if @async_in_transaction || async_materialized_transaction?
+            async_drop(entry)
+          end
           raise
+        end
+
+        # The open transaction went with the removed raw connection, and the database rolls it back when that
+        # connection closes. Its savepoints are invalidated so rolling them back sends nothing, and the real
+        # transaction's `ROLLBACK` is skipped, so unwinding never attaches (or builds) a raw connection.
+        #
+        #: () -> void
+        def async_lose_transaction
+          @async_transaction_lost = true
+          transaction_manager.instance_variable_get(:@stack).each(&:invalidate!)
+        end
+
+        # The database rolled the lost transaction back when its raw connection was closed, so `ROLLBACK` is skipped.
+        #
+        #: () -> bool
+        def async_lost_transaction_rolled_back?
+          return false unless @async_transaction_lost
+
+          @async_transaction_lost = false
+          true
+        end
+
+        # Until the lost transaction is rolled back, a statement would run outside it on another raw connection, so
+        # it is refused instead.
+        #
+        #: () -> void
+        def async_check_transaction_lost!
+          return unless @async_transaction_lost
+          return @async_transaction_lost = false unless open_transactions.positive?
+
+          raise ActiveRecord::ConnectionFailed.new(
+            'the transaction was lost when its raw connection was removed after an interrupted statement',
+            connection_pool: @pool
+          )
         end
 
         #: (Exception error, RawEntry entry) -> bool

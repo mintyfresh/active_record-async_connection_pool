@@ -118,18 +118,25 @@ module ActiveRecord
         end
 
         # What `configure_connection` left on the adapter's raw connection, read before the adapter's own values are
-        # restored.
+        # restored. `variables:` are applied after the settings ActiveRecord caches, so a setting they name is read
+        # back from the session. `role` is not reconciled, but `SET SESSION AUTHORIZATION` resets it, so a configured
+        # one is kept to restore with the configured session user.
         #
         #: (untyped adapter) -> Hash[Symbol, untyped]
         def configuration(adapter) # :nodoc:
           config = adapter.instance_variable_get(:@config)
+          variables = config.fetch(:variables, {}).to_h.transform_keys { |name| name.to_s.downcase }
+          configured = lambda do |name, default|
+            variables.key?(name) ? adapter.send(:query_value, "SHOW #{name}", 'SCHEMA') : default
+          end
           {
             raw: adapter.instance_variable_get(:@raw_connection),
             settings: {
-              session_auth: nil,
-              search_path: adapter.instance_variable_get(:@schema_search_path),
-              client_min_messages: (config[:min_messages] || 'warning').to_s,
+              session_auth: configured.call('session_authorization', nil),
+              search_path: configured.call('search_path', adapter.instance_variable_get(:@schema_search_path)),
+              client_min_messages: configured.call('client_min_messages', (config[:min_messages] || 'warning').to_s),
             }.freeze,
+            role: configured.call('role', nil),
             mapped_default_timezone: adapter.instance_variable_get(:@mapped_default_timezone),
             timestamp_decoder: adapter.instance_variable_get(:@timestamp_decoder),
             type_map_for_results: adapter.instance_variable_get(:@type_map_for_results),
@@ -144,7 +151,7 @@ module ActiveRecord
           settings = entry.state[:settings] ||= {}
           return if settings.fetch(key, UNKNOWN) == value
 
-          apply(adapter, key, value, materialize_transactions: true)
+          apply(adapter, entry, key, value, materialize_transactions: true)
           settings[key] = entry.raw.transaction_status == PG::PQTRANS_IDLE ? value : UNKNOWN
         end
 
@@ -214,6 +221,7 @@ module ActiveRecord
           adapter.instance_variable_set(:@async_pg_configured, nil)
           state = entry.state
           state[:defaults] = configuration[:settings]
+          state[:role] = configuration[:role]
           state[:settings] = configuration[:settings].dup
           state[:mapped_default_timezone] = configuration[:mapped_default_timezone]
           state[:timestamp_decoder] = configuration[:timestamp_decoder]
@@ -247,7 +255,7 @@ module ActiveRecord
           desired(adapter, entry).each do |key, value|
             next if settings.fetch(key, UNKNOWN) == value
 
-            apply(adapter, key, value, materialize_transactions: false)
+            apply(adapter, entry, key, value, materialize_transactions: false)
             settings[key] = value
           end
         end
@@ -258,21 +266,34 @@ module ActiveRecord
         def desired(adapter, entry)
           defaults = entry.state[:defaults]
           {
-            session_auth: adapter.instance_variable_get(:@async_pg_session_auth),
+            session_auth: adapter.instance_variable_get(:@async_pg_session_auth) || defaults[:session_auth],
             search_path: adapter.instance_variable_get(:@schema_search_path) || defaults[:search_path],
             client_min_messages: adapter.instance_variable_get(:@async_pg_min_messages) ||
               defaults[:client_min_messages],
           }
         end
 
-        #: (untyped adapter, Symbol key, untyped value, materialize_transactions: bool) -> void
-        def apply(adapter, key, value, materialize_transactions:)
+        # Values come from the adapter's setters, as ActiveRecord interpolates them, or from `SHOW` for the configured
+        # session user, which is quoted. Restoring the configured session user restores the configured role too.
+        #
+        #: (untyped adapter, RawEntry entry, Symbol key, untyped value, materialize_transactions: bool) -> void
+        def apply(adapter, entry, key, value, materialize_transactions:)
           case key
-          when :search_path then sql = "SET search_path TO #{value}"
-          when :client_min_messages then sql = "SET client_min_messages TO '#{value}'"
-          else sql = "SET SESSION AUTHORIZATION #{value || 'DEFAULT'}"
+          when :search_path then statements = ["SET search_path TO #{value}"]
+          when :client_min_messages then statements = ["SET client_min_messages TO '#{value}'"]
+          else statements = session_auth_statements(adapter, entry, value)
           end
-          adapter.send(:internal_execute, sql, 'SCHEMA', materialize_transactions:)
+          statements.each { |sql| adapter.send(:internal_execute, sql, 'SCHEMA', materialize_transactions:) }
+        end
+
+        #: (untyped adapter, RawEntry entry, String? user) -> Array[String]
+        def session_auth_statements(adapter, entry, user)
+          defaults = entry.state[:defaults] || {}
+          return ["SET SESSION AUTHORIZATION #{user || 'DEFAULT'}"] unless user == defaults[:session_auth]
+
+          role = entry.state[:role]
+          ["SET SESSION AUTHORIZATION #{user ? adapter.quote(user) : 'DEFAULT'}",
+           *("SET SESSION role TO #{adapter.quote(role)}" if role),]
         end
       end
     end

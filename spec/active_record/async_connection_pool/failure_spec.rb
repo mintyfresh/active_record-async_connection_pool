@@ -47,6 +47,61 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(raw_pool.stat[:connections]).to eq(0)
   end
 
+  context 'when a statement inside a transaction is interrupted' do
+    let(:interrupt) { Class.new(Exception) } # rubocop:disable Lint/InheritException
+    let(:conn)      { pool.lease_connection.tap { |leased| leased.execute('SELECT 1') } }
+    let(:attaches)  { [] }
+
+    def counting_attaches(&)
+      callback = -> (*) { attaches << true }
+      ActiveSupport::Notifications.subscribed(callback, 'attach.active_record_async_connection_pool', &)
+    end
+
+    def interrupt_next_statement
+      allow(conn).to receive(:perform_query).and_raise(interrupt)
+    end
+
+    it 'rolls back without attaching another raw connection', :aggregate_failures do
+      conn
+      counting_attaches do
+        expect do
+          conn.transaction do
+            conn.execute('SELECT 1')
+            conn.transaction(requires_new: true) do
+              interrupt_next_statement
+              conn.execute('SELECT 1')
+            end
+          end
+        end.to raise_error(interrupt)
+      end
+
+      expect(attaches.size).to eq(1)
+      expect(raw_pool.stat[:connections]).to eq(0)
+      expect(conn.transaction_open?).to be(false)
+      allow(conn).to receive(:perform_query).and_call_original
+      expect(conn.select_value('SELECT 1')).to eq(1)
+    end
+
+    it 'refuses further statements in the lost transaction', :aggregate_failures do
+      expect do
+        conn.transaction do
+          conn.execute('SELECT 1')
+          interrupt_next_statement
+          begin
+            conn.execute('SELECT 1')
+          rescue interrupt
+            nil
+          end
+          allow(conn).to receive(:perform_query).and_call_original
+          conn.execute('SELECT 1')
+        end
+      end.to raise_error(ActiveRecord::ConnectionFailed, /transaction was lost/)
+
+      expect(conn.transaction_open?).to be(false)
+      expect(conn.select_value('SELECT 1')).to eq(1)
+    end
+  end
+
   it 'nested transactions detach only after the outermost commit', :aggregate_failures do
     conn = pool.lease_connection
     conn.transaction do

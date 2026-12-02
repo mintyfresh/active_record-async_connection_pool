@@ -251,6 +251,40 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           end).to eq(["SET SESSION AUTHORIZATION #{role}"])
           expect(set_statements(/SET SESSION AUTHORIZATION/) { a.select_value('SELECT 1') }).to be_empty
         end
+
+        context 'with a role in variables' do
+          let(:raw_pool_config) { super().merge(variables: { role: }) }
+
+          it 'restores the configured role with the configured session user', :aggregate_failures do
+            expect(b.select_value('SELECT current_user')).to eq(role)
+            a.session_auth = 'async_connection_pool'
+
+            expect(a.select_value('SELECT current_user')).to eq('async_connection_pool')
+            expect(b.select_value('SELECT current_user')).to eq(role)
+          end
+        end
+      end
+
+      context 'with settings in variables' do
+        before(:each) { ActiveRecord::Base.connection.execute('CREATE SCHEMA IF NOT EXISTS a_schema') }
+        after(:each)  { ActiveRecord::Base.connection.execute('DROP SCHEMA IF EXISTS a_schema') }
+
+        let(:raw_pool_config) do
+          super().merge(schema_search_path: 'public',
+                        variables: { client_min_messages: 'notice', search_path: 'a_schema' })
+        end
+
+        it 'restores the values variables: set, not the ones they override', :aggregate_failures do
+          expect(b.client_min_messages).to eq('notice')
+          expect(b.select_value('SHOW search_path')).to eq('a_schema')
+          a.client_min_messages = 'debug1'
+          a.schema_search_path = 'public'
+
+          expect(b.client_min_messages).to eq('notice')
+          expect(b.select_value('SHOW search_path')).to eq('a_schema')
+          expect(a.client_min_messages).to eq('debug1')
+          expect(a.select_value('SHOW search_path')).to eq('public')
+        end
       end
     end
 
@@ -361,6 +395,36 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           expect(handler.clean?(entry_of(a))).to be(false)
         end
         a.pin { expect(handler.clean?(entry_of(a))).to be(true) }
+      end
+    end
+
+    describe 'a fiber stopped inside a transaction' do
+      it 'rolls back without attaching another raw connection', :aggregate_failures do
+        a
+        raised = nil
+        attaches = 0
+        callback = -> (*) { attaches += 1 }
+        ActiveSupport::Notifications.subscribed(callback, 'attach.active_record_async_connection_pool') do
+          Sync do |task|
+            sleeper = task.async do
+              a.transaction do
+                a.execute('SELECT 1')
+                a.transaction(requires_new: true) { a.select_value('SELECT pg_sleep(5)') }
+              end
+            rescue Exception => error # rubocop:disable Lint/RescueException
+              raised = error
+              raise
+            end
+            sleep(0.05)
+            sleeper.stop
+          end
+        end
+
+        expect(raised).to be_a(Async::Stop)
+        expect(attaches).to eq(1)
+        expect(raw_pool.stat[:connections]).to eq(0)
+        expect(a.transaction_open?).to be(false)
+        expect(a.select_value('SELECT 1')).to eq(1)
       end
     end
 
