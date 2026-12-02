@@ -312,6 +312,19 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         expect(a.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
         expect(b.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
       end
+
+      # The new raw connection has no timestamp decoder yet, so the adapter must not reuse the old one's while
+      # `configure_connection` runs its first statements.
+      it 'decodes per the new timezone after reconnecting to a new raw connection', :aggregate_failures do
+        ActiveRecord.default_timezone = :utc
+        expect(a.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
+
+        ActiveRecord.default_timezone = :local
+        a.pin do
+          a.reconnect!
+          expect(a.select_value(sql)).to eq(Time.utc(2026, 1, 1, 17))
+        end
+      end
     end
 
     describe 'SET inside a transaction' do

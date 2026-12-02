@@ -124,6 +124,18 @@ module ActiveRecord
 
         private
 
+          # A new raw connection has no result decoders until `configure_connection` adds them, so the adapter forgets
+          # the previous raw connection's: its statements before then must not update a decoder it does not have.
+          #
+          #: () -> void
+          def connect
+            if async_raw_pool
+              @mapped_default_timezone = nil
+              @timestamp_decoder = nil
+            end
+            super
+          end
+
           # Configures the raw connection as ActiveRecord does, from the configured search path rather than the
           # adapter's, and records the result for the handler. The adapter's own values are applied on attach.
           #
