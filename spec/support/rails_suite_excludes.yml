@@ -13,9 +13,9 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_pin_connection_connected?
   reason: asserts the pool is not connected? before pinning; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_preconnect
-  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'asserts each adapter is not connected? before preconnect; a detached adapter counts as connected? (by design). Verified with only the connected? assertions disabled: the rest pass, and preconnect opens raw connections up to min_connections (capped at the raw pool size)'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_preconnect_only_connects_allow_preconnect_connections
-  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'counts adapters that are connected?, which every detached adapter is (by design); preconnect warms the raw pool, not particular adapters. Verified with only the connected? assertions disabled: the rest pass, and the raw pool is warmed to min_connections'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_disconnect_closes_in_use_connections_when_checkin_fails
   reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age
@@ -35,9 +35,9 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_pin_connection_connected?
   reason: asserts the pool is not connected? before pinning; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_preconnect
-  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'asserts each adapter is not connected? before preconnect; a detached adapter counts as connected? (by design). Verified with only the connected? assertions disabled: the rest pass, and preconnect opens raw connections up to min_connections (capped at the raw pool size)'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_preconnect_only_connects_allow_preconnect_connections
-  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'counts adapters that are connected?, which every detached adapter is (by design); preconnect warms the raw pool, not particular adapters. Verified with only the connected? assertions disabled: the rest pass, and the raw pool is warmed to min_connections'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_disconnect_closes_in_use_connections_when_checkin_fails
   reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age

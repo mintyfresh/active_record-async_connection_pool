@@ -124,7 +124,45 @@ module ActiveRecord
         async_maintain(max_age:)
       end
 
+      # `min_connections` counts raw connections, which idle adapters do not hold, so the raw pool is warmed up to it
+      # as well (no further than its size).
+      #
+      #: () -> void
+      def preconnect
+        super
+      ensure
+        async_preconnect
+      end
+
     private
+
+      # Attaches scratch adapters until enough raw connections are open, then detaches them all, which leaves the raw
+      # connections idle. An attach takes an idle raw connection before it builds one, so the idle ones are held
+      # until the rest are built; there are never more attaches than the raw pool's size. Failures are swallowed, as
+      # ActiveRecord's preconnect does: the next checkout connects instead.
+      #
+      #: () -> void
+      def async_preconnect
+        return unless (raw = raw_pool)
+
+        target = [@min_connections, raw.size].min
+        adapters = [] #: Array[untyped]
+        begin
+          while raw.stat[:connections] < target && adapters.size < raw.size
+            adapter = new_connection
+            adapters << adapter
+            adapter.lease_pin!(:preconnect)
+          end
+        rescue StandardError
+          nil
+        ensure
+          adapters.each do |adapter|
+            adapter.release_lease_pins!
+          rescue StandardError
+            nil
+          end
+        end
+      end
 
       #: (?idle_timeout: Numeric?, ?max_age: Numeric?, ?keepalive: Numeric?) -> void
       def async_maintain(idle_timeout: @idle_timeout, max_age: @max_age, keepalive: @keepalive)

@@ -250,6 +250,33 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     end
   end
 
+  describe 'preconnect' do
+    let(:raw_pool_config) { super().merge(max_raw_connections: 3, min_connections: 2) }
+
+    it 'opens raw connections up to min_connections', :aggregate_failures do
+      pool.preconnect
+      expect(raw_pool.stat).to include(connections: 2, idle: 2, busy: 0)
+
+      pool.preconnect
+      expect(raw_pool.stat).to include(connections: 2, idle: 2)
+    end
+
+    it 'counts the raw connections already open', :aggregate_failures do
+      conn = pool.lease_connection
+      conn.transaction do
+        conn.execute('SELECT 1')
+        pool.preconnect
+        expect(raw_pool.stat).to include(connections: 2, idle: 1, busy: 1)
+      end
+    end
+
+    it 'opens no more than the raw pool holds' do
+      raw_pool_config[:min_connections] = 5
+      pool.preconnect
+      expect(raw_pool.stat).to include(connections: 3, idle: 3)
+    end
+  end
+
   it 'reconnect! while detached keeps a lazy transaction and attaches nothing', :aggregate_failures do
     conn = pool.lease_connection
     conn.transaction do
