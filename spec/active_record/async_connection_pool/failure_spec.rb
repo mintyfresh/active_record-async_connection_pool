@@ -25,6 +25,22 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(raw_pool.stat).to include(connections: 1, idle: 1)
   end
 
+  # ActiveRecord's own test of this stubs configure_connection on a new adapter, which then attaches a raw connection
+  # another adapter configured; here the raw pool is empty, so the adapter builds one.
+  it 'configure_connection failure closes the new raw connection and the next statement recovers',
+     :aggregate_failures do
+    conn = pool.lease_connection
+    failures = [ActiveRecord::ConnectionFailed.new('Oops')]
+    conn.singleton_class.define_method(:configure_connection) { (error = failures.pop) ? raise(error) : super() }
+
+    expect { conn.execute('SELECT 1') }.to raise_error(ActiveRecord::ConnectionFailed, 'Oops')
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(connections: 0)
+
+    expect(conn.select_value('SELECT 1')).to eq(1)
+    expect(raw_pool.stat).to include(connections: 1, idle: 1)
+  end
+
   it 'interruption mid-statement removes the entry even when clean? is true', :aggregate_failures do
     interrupt = Class.new(Exception) # rubocop:disable Lint/InheritException
     conn = pool.lease_connection

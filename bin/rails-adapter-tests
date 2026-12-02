@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs ActiveRecord's own test suite for one adapter with this gem loaded and `raw_pool` forced on for every
+# database (spec/support/force_raw_pool.rb), skipping the tests in spec/support/rails_suite_excludes.yml and
+# adapting the test helpers that reach for an adapter's own raw connection (spec/support/rails_suite_excludes.rb).
+#
+#   bin/rails-adapter-tests sqlite3|postgresql [--baseline]
+#
+# --baseline runs the same suite without the gem, to tell environment failures from the gem's. Rails is cloned
+# at the installed activerecord version into tmp/rails. TEST=test/cases/foo_test.rb and TESTOPTS pass through to
+# ActiveRecord's rake task. PostgreSQL defaults to the docker-compose server (127.0.0.1:5435); set PGHOST, PGPORT,
+# PGUSER and PGPASSWORD to use another.
+set -euo pipefail
+
+adapter="${1:-}"
+case "$adapter" in
+  sqlite3|postgresql) ;;
+  *) echo "usage: $0 sqlite3|postgresql [--baseline]" >&2; exit 64 ;;
+esac
+baseline="${2:-}"
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+rails="$root/tmp/rails"
+
+version="$(cd "$root" && bundle exec ruby -e 'print Gem.loaded_specs.fetch("activerecord").version')"
+if [ ! -f "$rails/RAILS_VERSION" ] || [ "$(cat "$rails/RAILS_VERSION")" != "$version" ]; then
+  rm -rf "$rails"
+  git clone --quiet --depth 1 --branch "v$version" https://github.com/rails/rails "$rails"
+fi
+
+# mysql2 needs MySQL headers to build and only the mysql2 suite uses it; the groups left out are for other
+# frameworks.
+sed -i '/gem "mysql2"/d' "$rails/Gemfile"
+export BUNDLE_GEMFILE="$rails/Gemfile"
+export BUNDLE_WITHOUT="doc:job:cable:storage:rubocop:mdl"
+(cd "$rails" && { bundle check > /dev/null || bundle install --quiet; })
+
+if [ "$adapter" = postgresql ]; then
+  export PGHOST="${PGHOST:-127.0.0.1}" PGPORT="${PGPORT:-5435}"
+  export PGUSER="${PGUSER:-async_connection_pool}" PGPASSWORD="${PGPASSWORD:-async_connection_pool}"
+  (cd "$rails/activerecord" && bundle exec rake db:postgresql:build)
+fi
+
+if [ "$baseline" != --baseline ]; then
+  export ASYNC_CONNECTION_POOL_RAILS_SUITE=1
+  export RUBYOPT="-r$root/spec/support/force_raw_pool.rb -r$root/spec/support/rails_suite_excludes.rb ${RUBYOPT:-}"
+fi
+
+cd "$rails/activerecord"
+exec bundle exec rake "test:$adapter"

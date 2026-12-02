@@ -1,0 +1,74 @@
+# ActiveRecord tests that bin/rails-adapter-tests skips, as they assert stock internals the gem changes by design.
+# Each entry: `test` is "TestClass#test_method", `reason` says what the test asserts that the gem changes.
+- test: ActiveRecord::AdapterConnectionTest#test_reconnect_after_a_disconnect
+  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+- test: ActiveRecord::AdapterConnectionTest#test_disconnect_and_recover_on_#configure_connection_failure
+  reason: stubs configure_connection on a new adapter, which attaches an already-configured raw connection from the raw pool instead of building its own (by design)
+- test: ActiveRecord::AdapterConnectionTest#test_disconnect_and_recover_on_#configure_connection_timeout
+  reason: stubs configure_connection on a new adapter, which attaches an already-configured raw connection from the raw pool instead of building its own (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionHandlerTest#test_forked_child_recovers_from_disconnected_parent
+  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_connection_pool_stat
+  reason: 'asserts the exact stat hash; the gem adds a raw: key (pool stat shape, by design)'
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_pin_connection_connected?
+  reason: asserts the pool is not connected? before pinning; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_preconnect
+  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_preconnect_only_connects_allow_preconnect_connections
+  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_disconnect_closes_in_use_connections_when_checkin_fails
+  reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age_with_jitter
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_explicit_retirement
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_keepalive
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_keepalive_with_jitter
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_idle_through_keepalive
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_connection_pool_stat
+  reason: 'asserts the exact stat hash; the gem adds a raw: key (pool stat shape, by design)'
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_pin_connection_connected?
+  reason: asserts the pool is not connected? before pinning; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_preconnect
+  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_preconnect_only_connects_allow_preconnect_connections
+  reason: asserts adapters are not connected? before preconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_disconnect_closes_in_use_connections_when_checkin_fails
+  reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age_with_jitter
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_explicit_retirement
+  reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_keepalive
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_keepalive_with_jitter
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_idle_through_keepalive
+  reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
+- test: TestUnconnectedAdapter#test_underlying_adapter_no_longer_active
+  reason: asserts active? is false on a removed adapter; a detached adapter counts as active? (by design)
+- test: TransactionTest#test_rollback_dirty_changes_even_with_raise_during_rollback_removes_from_pool
+  reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
+- test: TransactionTest#test_connection_removed_from_pool_when_commit_raises_and_rollback_raises
+  reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
+- test: TransactionTest#test_connection_removed_from_pool_when_begin_raises_after_successfully_beginning_a_transaction
+  reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
+- test: TransactionTest#test_connection_removed_from_pool_when_thread_killed_in_begin_after_successfully_beginning_a_transaction
+  reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
+- test: ActiveRecord::ConnectionAdapters::PostgreSQLAdapterTest#test_translate_no_connection_exception_to_not_established
+  reason: takes the backend pid of a detached adapter, then a second adapter attaches that same idle raw connection and terminates itself; the raw connection is not the adapter's across statements (by design)
+- test: HotCompatibilityTest#test_cleans_up_after_prepared_statement_failure_in_a_transaction
+  reason: reads the adapter's @statements, which belongs to the attached raw connection (by design); and the DDL adapter's cache clear invalidates every raw connection's statements through the raw pool's statement generation, so the stale-plan error it provokes does not occur
+- test: HotCompatibilityTest#test_cleans_up_after_prepared_statement_failure_in_nested_transactions
+  reason: reads the adapter's @statements, which belongs to the attached raw connection (by design); and the DDL adapter's cache clear invalidates every raw connection's statements through the raw pool's statement generation, so the stale-plan error it provokes does not occur
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_keepalive_notices_problems
+  reason: reads @raw_connection on a checked-in adapter and expects pool.keep_alive to find it broken there; the raw connection goes back to the raw pool at checkin, which runs keepalive on it (by design)
+- test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_keepalive_notices_problems
+  reason: reads @raw_connection on a checked-in adapter and expects pool.keep_alive to find it broken there; the raw connection goes back to the raw pool at checkin, which runs keepalive on it (by design)

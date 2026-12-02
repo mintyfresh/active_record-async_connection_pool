@@ -17,6 +17,7 @@ AllCops:
     - "spec/dummy/bin/*"
     - "vendor/**/*"
     - "spec/dummy/db/schema.rb"
+    - "tmp/**/*"
 
 FactoryBot/FactoryAssociationWithStrategy:
   Enabled: false

@@ -101,3 +101,70 @@ jobs:
           DATABASE_ADAPTER: postgresql
           DATABASE: async_connection_pool_test
           DATABASE_URL: postgres://async_connection_pool:async_connection_pool@localhost:5432/async_connection_pool_test
+
+  rails_suite_sqlite:
+    name: Rails adapter suite (SQLite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0.10'
+          bundler-cache: true
+      - name: Install the SQLite CLI
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+      - name: Rails adapter suite
+        run: bin/rails-adapter-tests sqlite3
+
+  rails_suite_postgresql:
+    name: Rails adapter suite (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    # ActiveRecord's foreign table tests connect back through postgres_fdw as the server's OS user, so the
+    # superuser is `postgres`.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0.10'
+          bundler-cache: true
+      # The structure dump tests run pg_dump, which must be at least the server's version.
+      - name: Install the PostgreSQL 18 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+      - name: Create the ActiveRecord test databases
+        run: |
+          createdb -E UTF8 -T template0 --lc-collate en_US.UTF-8 activerecord_unittest
+          createdb -E UTF8 -T template0 --lc-collate en_US.UTF-8 activerecord_unittest2
+      - name: Rails adapter suite
+        run: bin/rails-adapter-tests postgresql
