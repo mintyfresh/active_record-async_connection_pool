@@ -222,6 +222,20 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
         .with(idle_timeout: config.idle_timeout, max_age: config.max_age, keepalive: config.keepalive).exactly(4).times
     end
 
+    it 'reap frees the raw connection of a dead thread whose adapter is removed', :aggregate_failures do
+      Thread.new do
+        conn = pool.lease_connection
+        conn.lease_pin!(:raw_connection)
+        raw_of(conn).close
+      end.join
+      expect(raw_pool.stat).to include(busy: 1, pinned: 1)
+
+      pool.reap
+
+      expect(raw_pool.stat).to include(connections: 0, busy: 0, pinned: 0)
+      expect(pool.with_connection { |conn| conn.select_value('SELECT 1') }).to eq(1)
+    end
+
     it 'flush! closes idle raw connections' do
       pool.flush!
 

@@ -82,6 +82,17 @@ module ActiveRecord
         @lock.synchronize { async_detach(entry) }
       end
 
+      # Drops the attached raw connection, whatever its state, without taking the adapter lock: the pool removed the
+      # adapter (eg. its owner died), so nothing else will give the raw connection back.
+      #
+      #: () -> void
+      def drop_raw_connection! # :nodoc:
+        @async_lease_pins.clear
+        return unless (entry = @async_entry)
+
+        async_drop(entry)
+      end
+
       # Pins the raw connection until the lease ends.
       #
       #: (Symbol reason) -> void

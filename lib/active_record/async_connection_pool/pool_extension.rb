@@ -55,6 +55,16 @@ module ActiveRecord
         end
       end
 
+      # ActiveRecord removes an adapter without checking it in (eg. `reap` when its owner died and it is not
+      # active), so its raw connection, in an unknown state, is closed and its slot freed here.
+      #
+      #: (untyped conn) -> void
+      def remove(conn)
+        super
+      ensure
+        conn.drop_raw_connection! if raw_pool && conn.is_a?(AdapterExtension)
+      end
+
       # Pinned until `unpin_connection!` releases the last pin: ActiveRecord then checks the connection in, which
       # releases this lease pin with the others.
       #
