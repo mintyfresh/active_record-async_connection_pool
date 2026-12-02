@@ -7,7 +7,8 @@ require 'async'
 RSpec.shared_context 'with a two-raw multiplexed pool' do
   let(:raw_pool_config) { { raw_pool: true, max_raw_connections: 2, pool: 1024, checkout_timeout: 10 } }
   let(:raw_pool)        { pool.raw_pool }
-  let(:peak)            { { busy: 0, wait: 0.0 } }
+  let(:peak)            { { busy: 0, leased: 0, wait: 0.0 } }
+  let(:completed)       { Concurrent::AtomicFixnum.new }
   let(:widget_class) do
     owner = pool
     Class.new(ApplicationRecord) do
@@ -41,11 +42,12 @@ RSpec.shared_context 'with a two-raw multiplexed pool' do
     mutex = Mutex.new
     subs  = [
       ActiveSupport::Notifications.subscribe('attach.active_record_async_connection_pool') do
-        busy = raw_pool.stat[:busy]
-        mutex.synchronize { peak[:busy] = [peak[:busy], busy].max }
+        sample = { busy: raw_pool.stat[:busy], leased: pool.stat[:busy] }
+        mutex.synchronize { peak.merge!(sample) { |_key, old, new| [old, new].max } }
       end,
       ActiveSupport::Notifications.subscribe('wait.active_record_async_connection_pool') do |event|
-        mutex.synchronize { peak[:wait] = [peak[:wait], event.payload[:wait_time]].max }
+        sample = { wait: event.payload[:wait_time] }
+        mutex.synchronize { peak.merge!(sample) { |_key, old, new| [old, new].max } }
       end,
     ]
     yield
@@ -79,6 +81,8 @@ RSpec.shared_examples 'a multiplexed pool' do
   it 'leaves no leased or busy connections behind', :aggregate_failures do
     run_workers(20) { query_sleep_query }
 
+    expect(completed.value).to eq(20)
+
     expect(raw_pool.stat[:busy]).to eq(0)
     expect(pool.stat[:busy]).to eq(0)
   end
@@ -87,7 +91,9 @@ RSpec.shared_examples 'a multiplexed pool' do
     time = elapsed { observe { run_workers(workers) { query_sleep_query } } }
 
     expect(time).to be < 2
+    expect(completed.value).to eq(workers)
     expect(peak[:busy]).to be_between(1, 2)
+    expect(peak[:leased]).to be > 2
     expect(peak[:wait]).to be < 1
     expect(raw_pool.stat[:busy]).to eq(0)
     expect(pool.stat[:busy]).to eq(0)
@@ -130,8 +136,10 @@ RSpec.shared_examples 'multiplexing under both isolation levels' do
     let(:workers)         { 200 }
 
     def run_workers(count, &block)
-      Async do |task|
-        task.with_timeout(20) { Array.new(count) { task.async(&block) }.each(&:wait) }
+      Sync do |task|
+        task.with_timeout(20) do
+          Array.new(count) { task.async { yield.tap { completed.increment } } }.each(&:wait)
+        end
       end
     end
 
@@ -144,7 +152,7 @@ RSpec.shared_examples 'multiplexing under both isolation levels' do
     let(:workers)         { 10 }
 
     def run_workers(count, &block)
-      Array.new(count) { Thread.new(&block) }.each(&:join)
+      Array.new(count) { Thread.new { yield.tap { completed.increment } } }.each(&:join)
     end
 
     it_behaves_like 'a multiplexed pool'

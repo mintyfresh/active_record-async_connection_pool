@@ -35,11 +35,19 @@ RSpec.shared_examples 'raw pool notifications' do
   end
 
   it 'fires wait with the time spent waiting', :aggregate_failures do
-    holder = Thread.new { conn.pin { sleep 0.1 } }
-    sleep 0.02
+    pinned  = Thread::Queue.new
+    release = Thread::Queue.new
+    holder  = Thread.new do
+      pool.with_connection { |held| held.pin { (pinned << true) && release.pop } }
+    end
+    pinned.pop
     waits = payloads(:wait) do
-      Thread.new { pool.with_connection { |other| other.select_value('SELECT 1') } }.join
+      waiter = Thread.new { pool.with_connection { |other| other.select_value('SELECT 1') } }
+      sleep 0.05
+      release << true
+      waiter.join
     ensure
+      release << true
       holder.join
     end
 
