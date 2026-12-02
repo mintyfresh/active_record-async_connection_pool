@@ -25,7 +25,7 @@ module ActiveRecord
       #: (ActiveRecord::DatabaseConfigurations::DatabaseConfig db_config) -> void
       def initialize(db_config)
         @config = db_config.configuration_hash
-        @enabled = boolean(@config[:raw_pool])
+        @enabled = truthy?(@config[:raw_pool])
         state = @config.fetch(:session_state) { AsyncConnectionPool.session_state }
         @session_state = enabled? ? self.class.validate_session_state!(state) : AsyncConnectionPool.session_state
         @max_raw_connections = enabled? ? cast_max_raw_connections : DEFAULT_MAX_RAW_CONNECTIONS
@@ -44,7 +44,7 @@ module ActiveRecord
 
       #: () -> bool
       def reset_on_checkin?
-        boolean(@config.fetch(:reset_on_checkin, AsyncConnectionPool.reset_on_checkin))
+        truthy?(@config.fetch(:reset_on_checkin, AsyncConnectionPool.reset_on_checkin))
       end
 
       # The adapter pool is sized by `max_connections` when set, otherwise it is raised to a large default when
@@ -61,7 +61,7 @@ module ActiveRecord
     private
 
       #: (untyped value) -> bool
-      def boolean(value)
+      def truthy?(value)
         ActiveModel::Type::Boolean.new.cast(value) ? true : false
       end
 

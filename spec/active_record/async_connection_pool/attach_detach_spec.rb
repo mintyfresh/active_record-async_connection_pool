@@ -54,11 +54,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
       conn.execute('SELECT 1')
       error = begin
         in_other_thread { |other| other.execute('SELECT 1') }
-      rescue ActiveRecord::ConnectionTimeoutError => e
-        e
+      rescue ActiveRecord::ConnectionTimeoutError => error
+        error
       end
 
-      expect(error.message).to match(/raw connection/)
+      expect(error.message).to include('raw connection')
       expect(error.message).to include("database: #{pool.db_config.name}", 'role: writing', 'shard: default')
       expect(error.connection_pool).to equal(pool)
     end

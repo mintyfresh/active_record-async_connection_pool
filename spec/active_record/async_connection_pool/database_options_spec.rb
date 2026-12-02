@@ -81,7 +81,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::DatabaseOptions do
     end
   end
 
-  context 'from a database URL, whose options are strings' do
+  context 'with options from a database URL, which are strings' do
     let(:url)       { 'sqlite3:db/test.sqlite3' }
     let(:db_config) { ActiveRecord::DatabaseConfigurations::UrlConfig.new('test', 'primary', url, {}) }
 
