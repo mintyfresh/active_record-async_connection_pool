@@ -3,7 +3,7 @@
 Lets fibers share a small pool of physical database connections, so the number of connections doesn't grow with the
 number of concurrent fibers. For Rails apps on fiber servers (Falcon) and fiber job runners.
 
-Requires Ruby >= 3.3 and ActiveRecord >= 8.1.
+Requires Ruby >= 3.3 and ActiveRecord 8.1 (>= 8.1, < 8.2).
 
 ## Why?
 
