@@ -9,6 +9,9 @@
 # at the installed activerecord version into tmp/rails. TEST=test/cases/foo_test.rb and TESTOPTS pass through to
 # ActiveRecord's rake task. PostgreSQL defaults to the docker-compose server (127.0.0.1:5435); set PGHOST, PGPORT,
 # PGUSER and PGPASSWORD to use another.
+#
+# From a fresh checkout: `mise install` (Ruby, plus the PostgreSQL client and sqlite3 CLI from .mise.toml that the
+# structure dump tests run) and `docker compose up -d --wait`.
 set -euo pipefail
 
 adapter="${1:-}"
@@ -19,6 +22,12 @@ esac
 baseline="${2:-}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+
+# The tools in .mise.toml, even when mise is not activated in this shell.
+if command -v mise > /dev/null; then
+  eval "$(cd "$root" && mise env -s bash)"
+fi
+
 rails="$root/tmp/rails"
 
 version="$(cd "$root" && bundle exec ruby -e 'print Gem.loaded_specs.fetch("activerecord").version')"
@@ -38,6 +47,10 @@ if [ "$adapter" = postgresql ]; then
   export PGHOST="${PGHOST:-127.0.0.1}" PGPORT="${PGPORT:-5435}"
   export PGUSER="${PGUSER:-async_connection_pool}" PGPASSWORD="${PGPASSWORD:-async_connection_pool}"
   (cd "$rails/activerecord" && bundle exec rake db:postgresql:build)
+  # The foreign table tests connect back through postgres_fdw as the server process's OS user, `postgres`.
+  if [ "$(psql -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'postgres'")" != 1 ]; then
+    psql -d postgres -qc "CREATE ROLE postgres LOGIN SUPERUSER"
+  fi
 fi
 
 if [ "$baseline" != --baseline ]; then

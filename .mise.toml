@@ -1,0 +1,6 @@
+[tools]
+ruby = "4.0.10"
+# For the Rails adapter suites (bin/rails-adapter-tests): pg_dump, psql and createdb against the docker server, and the
+# sqlite3 CLI for the structure dump tests.
+postgres = "18"
+sqlite = "3"

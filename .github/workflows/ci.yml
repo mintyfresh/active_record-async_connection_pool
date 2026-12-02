@@ -106,6 +106,9 @@ jobs:
     name: Rails adapter suite (SQLite)
     runs-on: ubuntu-latest
 
+    env:
+      MISE_DISABLE_TOOLS: ruby
+
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,8 +118,12 @@ jobs:
         with:
           ruby-version: '4.0.10'
           bundler-cache: true
-      - name: Install the SQLite CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+      # The PostgreSQL client and sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from
+      # setup-ruby, as in the other jobs.
+      - name: Set up mise tools
+        uses: jdx/mise-action@v3
+        with:
+          install_args: postgres sqlite
       - name: Rails adapter suite
         run: bin/rails-adapter-tests sqlite3
 
@@ -141,6 +148,7 @@ jobs:
           --health-retries 5
 
     env:
+      MISE_DISABLE_TOOLS: ruby
       PGHOST: localhost
       PGPORT: 5432
       PGUSER: postgres
@@ -155,16 +163,11 @@ jobs:
         with:
           ruby-version: '4.0.10'
           bundler-cache: true
-      # The structure dump tests run pg_dump, which must be at least the server's version.
-      - name: Install the PostgreSQL 18 client
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-18
-      - name: Create the ActiveRecord test databases
-        run: |
-          createdb -E UTF8 -T template0 --lc-collate en_US.UTF-8 activerecord_unittest
-          createdb -E UTF8 -T template0 --lc-collate en_US.UTF-8 activerecord_unittest2
+      # The PostgreSQL client and sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from
+      # setup-ruby, as in the other jobs.
+      - name: Set up mise tools
+        uses: jdx/mise-action@v3
+        with:
+          install_args: postgres sqlite
       - name: Rails adapter suite
         run: bin/rails-adapter-tests postgresql
