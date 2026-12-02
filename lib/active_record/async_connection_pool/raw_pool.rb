@@ -79,13 +79,17 @@ module ActiveRecord
       end
 
       # Makes the entry idle, or hands it straight to the first waiter. Tainted and retired entries are closed instead.
+      # An entry that is not checked out (checked in twice, or from another pool) is ignored, so it can never reach two
+      # holders at once.
       #
       #: (RawEntry entry) -> void
       def checkin(entry)
         return remove(entry) if entry.tainted || entry.retired
 
-        entry.last_used_at = now
         @mutex.synchronize do
+          next unless @busy.include?(entry)
+
+          entry.last_used_at = now
           if (waiter = @waiters.shift)
             waiter << entry
           else
@@ -238,11 +242,9 @@ module ActiveRecord
 
       #: (Numeric? timeout, Float wait_time) -> String
       def timeout_message(timeout, wait_time)
-        message = "could not obtain a raw connection within #{timeout} seconds (waited #{wait_time.round(3)} " \
-                  "seconds); all #{size} raw connections are in use"
-        return message unless (pool = @pool)
-
-        "#{message} (database: #{pool.db_config.name}, role: #{pool.role}, shard: #{pool.shard})"
+        where = (pool = @pool) && " (database: #{pool.db_config.name}, role: #{pool.role}, shard: #{pool.shard})"
+        "could not obtain a raw connection within #{timeout} seconds (waited #{wait_time.round(3)} seconds); all " \
+          "#{size} raw connections are in use#{where}"
       end
 
       # Pops the hand-off. If interrupted (task stop, Timeout, Thread#raise), leaves the queue and returns anything

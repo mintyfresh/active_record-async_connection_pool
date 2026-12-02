@@ -46,6 +46,31 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
     expect(pool.checkout { raise 'should not build' }).to be(entry)
   end
 
+  it 'ignores a checkin of an entry that is not checked out', :aggregate_failures do
+    entry = checkout
+    pool.checkin(entry)
+    pool.checkin(entry)
+    expect(pool.stat).to include(connections: 1, idle: 1, busy: 0)
+
+    stranger = ActiveRecord::AsyncConnectionPool::RawEntry.new(Object.new)
+    pool.checkin(stranger)
+    expect(pool.stat).to include(connections: 1, idle: 1, busy: 0)
+  end
+
+  it 'does not hand an entry that is not checked out to a waiter', :aggregate_failures do
+    first = checkout
+    checkout
+    stranger = ActiveRecord::AsyncConnectionPool::RawEntry.new(Object.new)
+    result = nil
+    thread = Thread.new { result = checkout(2) }
+    wait_for_waiting(1)
+    pool.checkin(stranger)
+    expect(pool.stat[:waiting]).to eq(1)
+    pool.checkin(first)
+    thread.join
+    expect(result).to be(first)
+  end
+
   it 'hands the first checked-in entry to a third checkout on size 2' do
     first = checkout
     checkout
