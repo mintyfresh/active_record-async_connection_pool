@@ -10,6 +10,11 @@ require 'active_support/lazy_load_hooks'
 # Adapts ActiveRecord's test helpers that reach for an adapter's own physical connection, which a detached adapter
 # does not have.
 module AsyncConnectionPoolAdapterHelper
+  # Tests that identify or break the leased adapter's physical connection themselves, without a helper below.
+  PINNED_TESTS = %w[
+    ActiveRecord::ConnectionAdapters::PostgreSQLAdapterTest#test_translate_no_connection_exception_to_not_established
+  ].freeze
+
   # Asks the adapter's `@raw_connection` whether the server has a transaction open. A detached adapter has no raw
   # connection, so none is open; without this, the helper calls `nil` and reads the error as an open transaction
   # (SQLite) or raises (PostgreSQL).
@@ -34,6 +39,12 @@ module AsyncConnectionPoolAdapterHelper
   def connection_id_from_server(connection)
     async_pin_for_test(connection)
     super
+  end
+
+  #: () -> void
+  def before_setup
+    super
+    async_pin_for_test(ActiveRecord::Base.lease_connection) if PINNED_TESTS.include?("#{self.class}##{name}")
   end
 
   #: () -> void

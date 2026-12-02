@@ -1,13 +1,13 @@
 # ActiveRecord tests that bin/rails-adapter-tests skips, as they assert stock internals the gem changes by design.
 # Each entry: `test` is "TestClass#test_method", `reason` says what the test asserts that the gem changes.
 - test: ActiveRecord::AdapterConnectionTest#test_reconnect_after_a_disconnect
-  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design). Its only other assertion, active? after reconnect!, holds
 - test: ActiveRecord::AdapterConnectionTest#test_disconnect_and_recover_on_#configure_connection_failure
   reason: stubs configure_connection on a new adapter, which attaches an already-configured raw connection from the raw pool instead of building its own (by design)
 - test: ActiveRecord::AdapterConnectionTest#test_disconnect_and_recover_on_#configure_connection_timeout
   reason: stubs configure_connection on a new adapter, which attaches an already-configured raw connection from the raw pool instead of building its own (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionHandlerTest#test_forked_child_recovers_from_disconnected_parent
-  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+  reason: 'asserts active? is false in the forked child after disconnect!; a detached adapter counts as active? (by design). Verified with only that assertion disabled: the child queries on its own connection and the parent is unaffected'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_connection_pool_stat
   reason: 'asserts the exact stat hash; the gem adds a raw: key (pool stat shape, by design)'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_pin_connection_connected?
@@ -17,7 +17,7 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_preconnect_only_connects_allow_preconnect_connections
   reason: 'counts adapters that are connected?, which every detached adapter is (by design); preconnect warms the raw pool, not particular adapters. Verified with only the connected? assertions disabled: the rest pass, and the raw pool is warmed to min_connections'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_disconnect_closes_in_use_connections_when_checkin_fails
-  reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design). Verified with only that assertion disabled: the pool is emptied and the checkin error is reported'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age
   reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolThreadTest#test_max_age_with_jitter
@@ -39,7 +39,7 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_preconnect_only_connects_allow_preconnect_connections
   reason: 'counts adapters that are connected?, which every detached adapter is (by design); preconnect warms the raw pool, not particular adapters. Verified with only the connected? assertions disabled: the rest pass, and the raw pool is warmed to min_connections'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_disconnect_closes_in_use_connections_when_checkin_fails
-  reason: asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design), so the pool and its adapters report connected before connecting and after disconnecting
+  reason: 'asserts the adapter is not connected? after disconnect; a detached adapter counts as connected? (by design). Verified with only that assertion disabled: the pool is emptied and the checkin error is reported'
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age
   reason: asserts connection_age and connected? on the adapter after checkin; the connection age moves with the raw connection, which the raw pool retires (by design)
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_max_age_with_jitter
@@ -53,7 +53,7 @@
 - test: ActiveRecord::ConnectionAdapters::ConnectionPoolFiberTest#test_idle_through_keepalive
   reason: asserts seconds_since_last_activity on a checked-in adapter; last activity moves with the raw connection, which the raw pool keeps alive (by design)
 - test: TestUnconnectedAdapter#test_underlying_adapter_no_longer_active
-  reason: asserts active? is false on a removed adapter; a detached adapter counts as active? (by design)
+  reason: asserts active? is false on a removed adapter; a detached adapter counts as active? (by design). It is the test's only assertion
 - test: TransactionTest#test_rollback_dirty_changes_even_with_raise_during_rollback_removes_from_pool
   reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
 - test: TransactionTest#test_connection_removed_from_pool_when_commit_raises_and_rollback_raises
@@ -62,8 +62,6 @@
   reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
 - test: TransactionTest#test_connection_removed_from_pool_when_thread_killed_in_begin_after_successfully_beginning_a_transaction
   reason: asserts active? is false on the removed adapter; a detached adapter counts as active? (by design). Its other assertions pass
-- test: ActiveRecord::ConnectionAdapters::PostgreSQLAdapterTest#test_translate_no_connection_exception_to_not_established
-  reason: takes the backend pid of a detached adapter, then a second adapter attaches that same idle raw connection and terminates itself; the raw connection is not the adapter's across statements (by design)
 - test: HotCompatibilityTest#test_cleans_up_after_prepared_statement_failure_in_a_transaction
   reason: reads the adapter's @statements, which belongs to the attached raw connection (by design). It also changes the table through a second adapter of the same pool, whose cache clear makes every raw connection deallocate its statements before reuse, so no stale plan is left to fail; a change from outside the pool still raises PreparedStatementCacheExpired in a transaction and is retried cleanly (postgresql_spec, "when another process changes the table")
 - test: HotCompatibilityTest#test_cleans_up_after_prepared_statement_failure_in_nested_transactions
