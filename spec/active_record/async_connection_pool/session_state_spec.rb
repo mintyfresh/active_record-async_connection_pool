@@ -226,6 +226,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::SessionState do
       recorder = self.recorder
       Module.new do
         define_method(:session_state_patterns) { [/SET /] }
+        define_method(:session_state_code_patterns) { [] }
+        # The base check, without the SQLite handler's keyword hint.
+        define_method(:session_state_statement?) do |sql|
+          ActiveRecord::AsyncConnectionPool::Handler.instance_method(:session_state_statement?).bind_call(self, sql)
+        end
 
         define_method(:adopt) do |adapter, entry|
           super(adapter, entry)

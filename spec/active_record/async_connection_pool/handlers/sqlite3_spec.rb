@@ -1,0 +1,270 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+require 'async'
+
+RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
+  def handler_for(config)
+    db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'primary',
+                                                                     { adapter: 'sqlite3' }.merge(config))
+    described_class.new(db_config, ActiveRecord::AsyncConnectionPool::DatabaseOptions.new(db_config))
+  end
+
+  describe '#max_raw_connections' do
+    [':memory:', 'file::memory:', 'file::memory:?mode=memory', 'file:spec?mode=memory&cache=private'].each do |database|
+      it "is one for #{database.inspect}, a separate database per connection" do
+        expect(handler_for(database:).max_raw_connections(10)).to eq(1)
+      end
+    end
+
+    ['db/test.sqlite3', 'file:db/test.sqlite3', 'file::memory:?cache=shared', 'file:spec?mode=memory&cache=shared']
+      .each do |database|
+      it "is the requested size for #{database.inspect}" do
+        expect(handler_for(database:).max_raw_connections(10)).to eq(10)
+      end
+    end
+  end
+
+  describe '#session_state_statement?' do
+    let(:handler) { handler_for(database: ':memory:') }
+
+    it 'reads SQL as SQLite does' do
+      expect(handler.sql_dialect).to eq(:sqlite)
+    end
+
+    [
+      'PRAGMA foreign_keys = OFF',
+      'PRAGMA foreign_keys=OFF',
+      "PRAGMA\tforeign_keys\n=\n0",
+      'pragma main.cache_size = 100',
+      'PRAGMA main . cache_size=100',
+      'PRAGMA "main".foreign_keys = 0',
+      'PRAGMA foreign_keys(0)',
+      'PRAGMA temp.cache_size (100)',
+      'ATTACH DATABASE \'other.sqlite3\' AS other',
+      "ATTACH 'other.sqlite3' AS other",
+      'DETACH DATABASE other',
+      'DETACH other',
+      'CREATE TEMP TABLE t (c)',
+      'CREATE TEMPORARY TABLE t (c)',
+      'CREATE  TEMP  VIEW v AS SELECT 1',
+      'CREATE TEMP TRIGGER t AFTER INSERT ON widgets BEGIN SELECT 1; END',
+      'CREATE TEMP INDEX i ON t (c)',
+      'CREATE TABLE temp.t (c)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS temp.i ON t (c)',
+      'CREATE TABLE "temp"."t" (c)',
+      "SELECT load_extension('ext')",
+      'SELECT 1; PRAGMA foreign_keys = OFF',
+      '/* c */ ATTACH DATABASE x AS y',
+    ].each do |sql|
+      it "matches #{sql.inspect}" do
+        expect(handler.session_state_statement?(sql)).to be(true)
+      end
+    end
+
+    [
+      'PRAGMA foreign_keys',
+      'PRAGMA main.foreign_keys',
+      'PRAGMA table_info(widgets)',
+      'PRAGMA table_info("widgets")',
+      "PRAGMA table_xinfo('a=b')",
+      'PRAGMA main.index_list(widgets)',
+      "PRAGMA index_info('index_widgets_on_name')",
+      'PRAGMA foreign_key_list(widgets)',
+      'PRAGMA foreign_key_check',
+      'PRAGMA integrity_check(10)',
+      'CREATE TABLE t (c)',
+      'CREATE TABLE "temporary" (c)',
+      'CREATE INDEX temp_i ON widgets (name)',
+      'SELECT * FROM widgets',
+      "SELECT 'PRAGMA foreign_keys = OFF'",
+      "INSERT INTO widgets (name) VALUES ('ATTACH DATABASE x AS y')",
+      "INSERT INTO widgets (name) VALUES ('x'); SELECT 'CREATE TEMP TABLE t (c)'",
+      "SELECT 1 -- PRAGMA foreign_keys = OFF\n",
+      'SELECT "load_extension(x)" FROM widgets',
+      'UPDATE widgets SET name = [detach]',
+    ].each do |sql|
+      it "does not match #{sql.inspect}" do
+        expect(handler.session_state_statement?(sql)).to be(false)
+      end
+    end
+  end
+
+  describe '#reset' do
+    it 'returns false, so a tainted raw connection is closed' do
+      entry = ActiveRecord::AsyncConnectionPool::RawEntry.new(nil)
+
+      expect(handler_for(database: ':memory:').reset(nil, entry)).to be(false)
+    end
+  end
+
+  context 'with a raw pool' do
+    include_context 'with a raw pool database'
+
+    let(:raw_pool) { pool.raw_pool }
+    let(:events) { [] }
+
+    def with_events(*names, &)
+      names = ['session_state.active_record_async_connection_pool'] if names.empty?
+      callback = -> (name, *, payload) { events << [name, payload] }
+      ActiveSupport::Notifications.subscribed(callback, Regexp.union(names), &)
+    end
+
+    describe 'a tainted raw connection' do
+      it 'is closed when the pin ends' do
+        conn = pool.lease_connection
+        conn.pin { conn.execute('CREATE TEMP TABLE t (c)') }
+
+        expect(conn).not_to be_attached
+        expect(raw_pool.stat).to include(connections: 0)
+      end
+    end
+
+    describe '#encoding' do
+      it 'uses the raw connection while it is attached', :aggregate_failures do
+        conn = pool.lease_connection
+        attached = []
+        allow_any_instance_of(SQLite3::Database).to receive(:encoding).and_wrap_original do |original| # rubocop:disable RSpec/AnyInstance
+          attached << (conn.attached? && raw_of(conn).equal?(original.receiver))
+          original.call
+        end
+
+        expect(conn.encoding).to eq('UTF-8')
+        expect(attached).to eq([true])
+        expect(conn).not_to be_attached
+      end
+    end
+
+    describe '#disable_referential_integrity' do
+      it 'pins for its block and leaves foreign keys on for the next adapter', :aggregate_failures do
+        conn = pool.lease_connection
+        inside = nil
+        with_events('session_state.active_record_async_connection_pool', 'pin.active_record_async_connection_pool') do
+          conn.disable_referential_integrity do
+            inside = [conn.attached?, conn.pinned?, conn.select_value('PRAGMA foreign_keys')]
+          end
+        end
+
+        expect(inside).to eq([true, true, 0])
+        expect(events.map(&:first)).to eq(['pin.active_record_async_connection_pool'])
+        expect(conn).not_to be_attached
+        expect(raw_pool.stat).to include(connections: 1, idle: 1)
+        other = pool.checkout
+        expect(other.select_value('PRAGMA foreign_keys')).to eq(1)
+        pool.checkin(other)
+      end
+
+      it 'still detects session state in its block' do
+        conn = pool.lease_connection
+        conn.disable_referential_integrity { conn.execute('CREATE TEMP TABLE t (c)') }
+
+        expect(raw_pool.stat).to include(connections: 0)
+      end
+
+      it 'closes the raw connection if foreign keys cannot be restored', :aggregate_failures do
+        conn = pool.lease_connection
+        allow(conn).to receive(:execute).and_call_original
+        allow(conn).to receive(:execute).with('PRAGMA foreign_keys = 1').and_raise(ActiveRecord::StatementInvalid)
+
+        expect { conn.disable_referential_integrity { nil } }.to raise_error(ActiveRecord::StatementInvalid)
+        expect(raw_pool.stat).to include(connections: 0)
+      end
+
+      it 'keeps the raw connection when only its block raises', :aggregate_failures do
+        conn = pool.lease_connection
+
+        expect { conn.disable_referential_integrity { raise ArgumentError } }.to raise_error(ArgumentError)
+        expect(raw_pool.stat).to include(connections: 1, idle: 1)
+      end
+    end
+
+    describe 'a read_uncommitted transaction' do
+      let(:raw_pool_config) do
+        flags = SQLite3::Constants::Open::READWRITE | SQLite3::Constants::Open::CREATE |
+                SQLite3::Constants::Open::SHAREDCACHE
+        super().merge(max_raw_connections: 2, flags:)
+      end
+
+      # Another adapter takes the raw connection as soon as the first one gives it back.
+      it 'restores read_uncommitted on the same raw connection before it goes back', :aggregate_failures do
+        conn = pool.checkout
+        other = pool.checkout
+        raw = nil
+        taken = nil
+        callback = lambda do |*, payload|
+          next unless payload[:connection].equal?(conn) && taken.nil?
+
+          other.lease_pin!(:spec)
+          taken = raw_of(other)
+        end
+        ActiveSupport::Notifications.subscribed(callback, 'detach.active_record_async_connection_pool') do
+          conn.transaction(isolation: :read_uncommitted) do
+            expect(conn.select_value('PRAGMA read_uncommitted')).to eq(1)
+            raw = raw_of(conn)
+          end
+        end
+
+        expect(taken).to equal(raw)
+        expect(other.select_value('PRAGMA read_uncommitted')).to eq(0)
+        expect(conn).not_to be_attached
+        other.release_lease_pins!
+        pool.checkin(conn)
+        pool.checkin(other)
+      end
+
+      it 'is not session state', :aggregate_failures do
+        conn = pool.lease_connection
+        with_events { conn.transaction(isolation: :read_uncommitted) { conn.select_value('SELECT 1') } }
+
+        expect(events).to be_empty
+        expect(conn).not_to be_pinned
+        expect(raw_pool.stat).to include(connections: 1, idle: 1)
+      end
+
+      it 'restores read_uncommitted after a rollback', :aggregate_failures do
+        conn = pool.lease_connection
+        raw = nil
+        conn.transaction(isolation: :read_uncommitted) do
+          conn.select_value('SELECT 1')
+          raw = raw_of(conn)
+          raise ActiveRecord::Rollback
+        end
+
+        expect(conn).not_to be_attached
+        expect(raw.get_first_value('PRAGMA read_uncommitted')).to eq(0)
+        expect(raw_pool.stat).to include(connections: 1, idle: 1)
+      end
+    end
+
+    describe 'an in-memory database' do
+      let(:pool) do
+        ActiveRecord::Base.connection_handler.establish_connection(
+          { adapter: 'sqlite3', database: ':memory:', raw_pool: true, max_raw_connections: 5, checkout_timeout: 1 },
+          owner_name: raw_pool_owner
+        )
+      end
+
+      # The reader queries while the writer still holds a raw connection, so it could only get another one.
+      it 'is one database for every fiber', :aggregate_failures do
+        writer = pool.checkout
+        reader = pool.checkout
+        value = Sync do |task|
+          task.async do
+            writer.pin do
+              writer.execute('CREATE TABLE shared (c)')
+              writer.execute('INSERT INTO shared VALUES (42)')
+              sleep(0.01)
+            end
+          end
+          task.async { reader.select_value('SELECT c FROM shared') }.wait
+        end
+
+        expect(value).to eq(42)
+        expect(raw_pool.stat).to include(size: 1, connections: 1)
+      ensure
+        pool.checkin(writer) if writer
+        pool.checkin(reader) if reader
+      end
+    end
+  end
+end
