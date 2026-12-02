@@ -30,7 +30,8 @@ module ActiveRecord
         end
 
         # A connection built just now is verified. A reused one is not, as after ActiveRecord's checkout, so
-        # ActiveRecord verifies it unless it was used within `verify_timeout`.
+        # ActiveRecord verifies it unless it was used within `verify_timeout`. Statements the handler runs to adopt the
+        # connection count as in flight, so finishing one does not detach it.
         #
         #: (RawPool raw_pool, RawEntry entry) -> void
         def async_adopt(raw_pool, entry)
@@ -41,7 +42,12 @@ module ActiveRecord
           @last_activity = entry.state.fetch(:last_activity, entry.last_used_at)
           @connected_since = entry.created_at
           async_sync_pinned
-          raw_pool.handler.adopt(self, entry)
+          @async_depth += 1
+          begin
+            raw_pool.handler.adopt(self, entry)
+          ensure
+            @async_depth -= 1
+          end
         end
 
         # Builds a raw connection through the adapter's own `connect` and `configure_connection`, so every
@@ -111,6 +117,26 @@ module ActiveRecord
             entry.clear_taint!
           end
           handler.clean?(entry)
+        end
+
+        # An exception that interrupts a statement (a stopped task, a timeout) leaves its result unread and the
+        # session's state unknown, so the raw connection is removed rather than returned. Any non-StandardError is
+        # taken as such an interruption; for the rest the handler says whether a statement is still running.
+        #
+        #: [T] () { () -> T } -> T
+        def async_in_flight
+          yield
+        rescue Exception => error # rubocop:disable Lint/RescueException
+          entry = @async_entry
+          async_drop(entry) if entry && async_interrupted?(error, entry)
+          raise
+        end
+
+        #: (Exception error, RawEntry entry) -> bool
+        def async_interrupted?(error, entry)
+          !error.is_a?(StandardError) || async_raw_pool.handler.in_flight?(entry.raw)
+        rescue StandardError
+          true
         end
 
         # Drops the attached entry: its connection is gone or being replaced.

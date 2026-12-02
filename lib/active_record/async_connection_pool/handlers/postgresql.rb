@@ -1,0 +1,286 @@
+# typed: true
+# frozen_string_literal: true
+
+module ActiveRecord
+  module AsyncConnectionPool
+    module Handlers
+      # `pg` waits on sockets through the fiber scheduler, so queries yield. The adapter caches state that lives in
+      # the database session (prepared statements, the notice receiver, `search_path`, the timestamp decoder), so that
+      # state is kept per raw connection in `RawEntry#state` and handed to whichever adapter attaches:
+      #
+      # - `:statements`: the raw connection's statement pool, and `:generation`, the raw pool's statement generation
+      #   it was last cleared under.
+      # - `:settings`: the session settings applied on the raw connection, and `:defaults`, those it was configured
+      #   with. The adapter's own values are reconciled against them on attach.
+      # - `:mapped_default_timezone`, `:timestamp_decoder`, `:type_map_for_results`: the result decoding set up on the
+      #   raw connection.
+      class PostgreSQL < Handler
+        # An applied setting whose value is not known, eg. one set inside a transaction that may roll back.
+        UNKNOWN = Object.new.freeze
+
+        # Every pattern below needs one of these words, so most statements skip lexing.
+        HINT = /set|listen|prepare|temp|declare|advisory|load/i
+
+        SESSION_STATE_PATTERNS = [
+          /RESET\b/,
+          /LISTEN\b/,
+          /PREPARE\s+(?!TRANSACTION\b)/,
+          /LOAD\b/,
+        ].freeze
+
+        # Transaction-scoped forms (`SET LOCAL`, `pg_advisory_xact_lock`, `ON COMMIT DROP`, `set_config(..., true)`)
+        # end with the transaction, so they are not session state. `set_config` matches unless its third argument is
+        # the literal `true`.
+        SESSION_STATE_CODE_PATTERNS = [
+          /\ASET\s+(?!LOCAL\b|TRANSACTION\b|CONSTRAINTS\b)/,
+          /\ACREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s(?!.*\bON\s+COMMIT\s+DROP\b)/m,
+          /\A(?:SELECT|WITH)\b.*\bINTO\s+(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\b/m,
+          /\ADECLARE\b.*?\bWITH\s+HOLD\b/m,
+          /\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(/,
+          /\bset_config\s*\((?![^,()]*,[^,()]*,\s*true\s*\))/,
+        ].freeze
+
+        class << self
+          # Appends a notice to the warnings of the adapter attached to the raw connection, as the receiver
+          # ActiveRecord installs does for the adapter that configured it.
+          #
+          #: (untyped adapter, untyped result) -> void
+          def route_notice(adapter, result) # :nodoc:
+            return unless adapter
+
+            warning = ActiveRecord::SQLWarning.new(
+              result.error_field(PG::Result::PG_DIAG_MESSAGE_PRIMARY),
+              result.error_field(PG::Result::PG_DIAG_SQLSTATE),
+              result.error_field(PG::Result::PG_DIAG_SEVERITY),
+              nil,
+              adapter.pool
+            )
+            adapter.instance_variable_get(:@notice_receiver_sql_warnings) << warning
+          end
+        end
+
+        #: () -> Symbol
+        def sql_dialect
+          :postgresql
+        end
+
+        #: () -> Array[Regexp | String]
+        def session_state_patterns
+          SESSION_STATE_PATTERNS
+        end
+
+        #: () -> Array[Regexp | String]
+        def session_state_code_patterns
+          SESSION_STATE_CODE_PATTERNS
+        end
+
+        #: (String sql) -> bool
+        def session_state_statement?(sql)
+          sql.match?(HINT) && super
+        end
+
+        # Hands the raw connection's session state to the adapter, then brings the session's settings in line with
+        # the adapter's. A raw connection not configured yet (`reconnect!`) only gets its statement pool:
+        # `configure_connection` follows and records the rest.
+        #
+        #: (untyped adapter, RawEntry entry) -> void
+        def adopt(adapter, entry)
+          take_configuration(adapter, entry)
+          adopt_statements(adapter, entry)
+          state = entry.state
+          return unless state.key?(:settings)
+
+          adapter.instance_variable_set(:@mapped_default_timezone, state[:mapped_default_timezone])
+          adapter.instance_variable_set(:@timestamp_decoder, state[:timestamp_decoder])
+          adapter.instance_variable_set(:@type_map_for_results, state[:type_map_for_results])
+          adapter.without_session_state_detection do
+            adapter.send(:async_pg_load_type_map) unless adapter.instance_variable_get(:@type_map)
+            reconcile(adapter, entry)
+          end
+        end
+
+        # The timezone the raw connection decodes timestamps in may have changed while attached.
+        #
+        #: (untyped adapter, RawEntry entry) -> void
+        def release(adapter, entry)
+          if entry.state.key?(:settings)
+            entry.state[:mapped_default_timezone] = adapter.instance_variable_get(:@mapped_default_timezone)
+            entry.state[:timestamp_decoder] = adapter.instance_variable_get(:@timestamp_decoder)
+          end
+          adapter.instance_variable_set(:@statements, nil)
+        end
+
+        # Called by the adapter after `configure_connection` runs on its attached raw connection.
+        #
+        #: (untyped adapter, RawEntry entry) -> void
+        def configured(adapter, entry) # :nodoc:
+          take_configuration(adapter, entry)
+        end
+
+        # What `configure_connection` left on the adapter's raw connection, read before the adapter's own values are
+        # restored.
+        #
+        #: (untyped adapter) -> Hash[Symbol, untyped]
+        def configuration(adapter) # :nodoc:
+          config = adapter.instance_variable_get(:@config)
+          {
+            raw: adapter.instance_variable_get(:@raw_connection),
+            settings: {
+              session_auth: nil,
+              search_path: adapter.instance_variable_get(:@schema_search_path),
+              client_min_messages: (config[:min_messages] || 'warning').to_s,
+            }.freeze,
+            mapped_default_timezone: adapter.instance_variable_get(:@mapped_default_timezone),
+            timestamp_decoder: adapter.instance_variable_get(:@timestamp_decoder),
+            type_map_for_results: adapter.instance_variable_get(:@type_map_for_results),
+          }
+        end
+
+        # Applies a session setting through the adapter's setter, on its attached raw connection. Inside a transaction
+        # the value may roll back, so it is recorded as unknown and applied again on the next attach.
+        #
+        #: (untyped adapter, RawEntry entry, Symbol key, untyped value) -> void
+        def set_session(adapter, entry, key, value) # :nodoc:
+          settings = entry.state[:settings] ||= {}
+          return if settings.fetch(key, UNKNOWN) == value
+
+          apply(adapter, key, value, materialize_transactions: true)
+          settings[key] = entry.raw.transaction_status == PG::PQTRANS_IDLE ? value : UNKNOWN
+        end
+
+        # `DISCARD ALL` clears every kind of session state (settings, prepared statements, temp tables, `LISTEN`,
+        # advisory locks, held cursors), then the adapter configures the connection again.
+        #
+        #: (untyped adapter, RawEntry entry) -> bool
+        def reset(adapter, entry) # rubocop:disable Naming/PredicateMethod
+          raw = entry.raw
+          return false if raw.finished? || raw.transaction_status != PG::PQTRANS_IDLE
+
+          adapter.without_session_state_detection do
+            adapter.send(:internal_execute, 'DISCARD ALL', 'SCHEMA', materialize_transactions: false)
+            entry.state.delete(:settings)
+            entry.state[:statements]&.reset
+            adapter.send(:async_configure)
+          end
+          true
+        end
+
+        #: (RawEntry entry) -> bool
+        def clean?(entry)
+          raw = entry.raw
+          !raw.finished? && raw.status == PG::CONNECTION_OK && raw.transaction_status == PG::PQTRANS_IDLE
+        end
+
+        #: (untyped raw) -> void
+        def close(raw)
+          raw.close unless raw.finished?
+        end
+
+        #: (untyped raw) -> bool
+        def healthy?(raw)
+          return false if raw.finished? || raw.status != PG::CONNECTION_OK
+
+          raw.query(';')
+          true
+        rescue PG::Error
+          false
+        end
+
+        # Points the socket at /dev/null, as `PostgreSQLAdapter#discard!` does, so freeing the connection in the
+        # child cannot end the parent's session.
+        #
+        #: (untyped raw) -> void
+        def discard(raw)
+          raw.socket_io.reopen(IO::NULL)
+        rescue StandardError
+          nil
+        end
+
+        #: (untyped raw) -> bool
+        def in_flight?(raw)
+          !raw.finished? && raw.transaction_status == PG::PQTRANS_ACTIVE
+        end
+
+      private
+
+        # Records what the adapter's `configure_connection` set up, if it ran on this raw connection, and routes its
+        # notices to whichever adapter is attached.
+        #
+        #: (untyped adapter, RawEntry entry) -> void
+        def take_configuration(adapter, entry)
+          configuration = adapter.instance_variable_get(:@async_pg_configured)
+          return unless configuration && configuration[:raw].equal?(entry.raw)
+
+          adapter.instance_variable_set(:@async_pg_configured, nil)
+          state = entry.state
+          state[:defaults] = configuration[:settings]
+          state[:settings] = configuration[:settings].dup
+          state[:mapped_default_timezone] = configuration[:mapped_default_timezone]
+          state[:timestamp_decoder] = configuration[:timestamp_decoder]
+          state[:type_map_for_results] = configuration[:type_map_for_results]
+          route_notices(entry) unless ActiveRecord.db_warnings_action.nil?
+        end
+
+        #: (RawEntry entry) -> void
+        def route_notices(entry)
+          entry.raw.set_notice_receiver { |result| self.class.route_notice(entry.owner, result) }
+        end
+
+        # Statements prepared under an older generation may be stale (see `RawPool#statement_generation`), so they
+        # are deallocated on this raw connection first.
+        #
+        #: (untyped adapter, RawEntry entry) -> void
+        def adopt_statements(adapter, entry)
+          state = entry.state
+          statements = state[:statements] ||= adapter.send(:build_statement_pool)
+          statements.instance_variable_set(:@connection, adapter)
+          adapter.instance_variable_set(:@statements, statements)
+
+          generation = adapter.async_raw_pool.statement_generation
+          statements.clear if state.key?(:generation) && state[:generation] != generation
+          state[:generation] = generation
+        end
+
+        #: (untyped adapter, RawEntry entry) -> void
+        def reconcile(adapter, entry)
+          settings = entry.state[:settings]
+          desired(adapter, entry).each do |key, value|
+            next if settings.fetch(key, UNKNOWN) == value
+
+            apply(adapter, key, value, materialize_transactions: false)
+            settings[key] = value
+          end
+        end
+
+        # The adapter's values, or the configured ones where the adapter has none.
+        #
+        #: (untyped adapter, RawEntry entry) -> Hash[Symbol, untyped]
+        def desired(adapter, entry)
+          defaults = entry.state[:defaults]
+          {
+            session_auth: adapter.instance_variable_get(:@async_pg_session_auth),
+            search_path: adapter.instance_variable_get(:@schema_search_path) || defaults[:search_path],
+            client_min_messages: adapter.instance_variable_get(:@async_pg_min_messages) ||
+              defaults[:client_min_messages],
+          }
+        end
+
+        #: (untyped adapter, Symbol key, untyped value, materialize_transactions: bool) -> void
+        def apply(adapter, key, value, materialize_transactions:)
+          case key
+          when :search_path then sql = "SET search_path TO #{value}"
+          when :client_min_messages then sql = "SET client_min_messages TO '#{value}'"
+          else sql = "SET SESSION AUTHORIZATION #{value || 'DEFAULT'}"
+          end
+          adapter.send(:internal_execute, sql, 'SCHEMA', materialize_transactions:)
+        end
+      end
+    end
+
+    Handler.register('ActiveRecord::ConnectionAdapters::PostgreSQLAdapter', Handlers::PostgreSQL,
+                     load_hook: :active_record_postgresqladapter,
+                     excludes: ['ActiveRecord::ConnectionAdapters::CockroachDBAdapter'])
+  end
+end
+
+require 'active_record/async_connection_pool/handlers/postgresql/adapter_methods'

@@ -1,0 +1,401 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+require 'async'
+require 'active_record/connection_adapters/postgresql_adapter'
+
+RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
+  let(:pg_adapter) { ActiveRecord::ConnectionAdapters::PostgreSQLAdapter }
+
+  describe 'registration' do
+    it 'handles the PostgreSQL adapter and its subclasses' do
+      subclass = stub_const('AsyncConnectionPoolSpecPostGIS', Class.new(pg_adapter))
+
+      expect(ActiveRecord::AsyncConnectionPool::Handler.for(subclass)).to eq(described_class)
+    end
+
+    it 'excludes the CockroachDB adapter' do
+      stub_const('ActiveRecord::ConnectionAdapters::CockroachDBAdapter', Class.new(pg_adapter))
+
+      expect { ActiveRecord::AsyncConnectionPool::Handler.for(ActiveRecord::ConnectionAdapters::CockroachDBAdapter) }
+        .to raise_error(ActiveRecord::AsyncConnectionPool::UnsupportedAdapterError, /CockroachDBAdapter/)
+    end
+  end
+
+  describe '#session_state_statement?' do
+    let(:handler) do
+      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'primary', { adapter: 'postgresql' })
+      described_class.new(db_config, ActiveRecord::AsyncConnectionPool::DatabaseOptions.new(db_config))
+    end
+
+    it 'reads SQL as PostgreSQL does' do
+      expect(handler.sql_dialect).to eq(:postgresql)
+    end
+
+    [
+      'SET x.y = 1',
+      'SET SESSION x.y = 1',
+      'set search_path to evil',
+      'SET/* c */x.y = 1',
+      'RESET x.y',
+      'RESET ALL',
+      "SELECT set_config('x.y', '1', false)",
+      "SELECT pg_catalog.set_config('x.y', '1', now() > now())",
+      'LISTEN c',
+      'CREATE TEMP TABLE t ()',
+      'CREATE TEMPORARY TABLE t (c text)',
+      "CREATE TEMP TABLE t (c text DEFAULT 'ON COMMIT DROP')",
+      'CREATE LOCAL TEMP VIEW v AS SELECT 1',
+      'SELECT * INTO TEMP TABLE t FROM widgets',
+      'SELECT pg_advisory_lock(1)',
+      'SELECT pg_try_advisory_lock(1)',
+      'SELECT pg_advisory_lock_shared(1)',
+      'SELECT pg_try_advisory_lock_shared(1, 2)',
+      'SELECT * FROM jobs WHERE pg_try_advisory_lock(id) LIMIT 1',
+      'WITH j AS (SELECT 1) SELECT PG_ADVISORY_LOCK (1)',
+      'PREPARE p AS SELECT 1',
+      'DECLARE c CURSOR WITH HOLD FOR SELECT 1',
+      'DECLARE c NO SCROLL CURSOR WITH  HOLD FOR SELECT 1',
+      "LOAD 'auto_explain'",
+      'SELECT 1; SET x.y = 1',
+    ].each do |sql|
+      it "matches #{sql.inspect}" do
+        expect(handler.session_state_statement?(sql)).to be(true)
+      end
+    end
+
+    [
+      'SET LOCAL x.y = 1',
+      'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+      'SET CONSTRAINTS ALL DEFERRED',
+      'SELECT pg_advisory_xact_lock(1)',
+      'SELECT pg_try_advisory_xact_lock(1)',
+      'SELECT pg_advisory_xact_lock_shared(1)',
+      'SELECT pg_advisory_unlock(1)',
+      'CREATE TEMP TABLE t () ON COMMIT DROP',
+      'CREATE TEMP TABLE t (c int) ON COMMIT DROP AS SELECT 1',
+      "SELECT set_config('x.y', '1', true)",
+      "SELECT set_config('x,y', '1', TRUE)",
+      "INSERT INTO t VALUES ('call pg_advisory_lock(1)')",
+      "INSERT INTO t VALUES ('set_config(''a'', ''b'', false)')",
+      'SELECT "pg_try_advisory_lock(1)" FROM t',
+      'SELECT $$pg_advisory_lock(1)$$',
+      'SELECT 1 -- pg_advisory_lock(1)',
+      'SELECT 1 /* pg_advisory_lock(1) */',
+      'SELECT my_pg_advisory_lock(1)',
+      "UPDATE widgets SET name = 'x'",
+      'INSERT INTO temp (a) VALUES (1)',
+      'PREPARE TRANSACTION $$t$$',
+      'DECLARE c CURSOR FOR SELECT 1',
+      'SELECT 1',
+    ].each do |sql|
+      it "does not match #{sql.inspect}" do
+        expect(handler.session_state_statement?(sql)).to be(false)
+      end
+    end
+  end
+
+  context 'with a raw pool', :postgresql do
+    include_context 'with a raw pool postgresql database'
+
+    let(:handler) { raw_pool.handler }
+    let(:a)       { pool.checkout }
+    let(:b)       { pool.checkout }
+
+    def prepared_statement_names(conn)
+      conn.select_values('SELECT name FROM pg_prepared_statements ORDER BY name')
+    end
+
+    def widget_query(conn, column = 'id')
+      conn.exec_query("SELECT * FROM widgets WHERE #{column} = $1", 'SQL', [1], prepare: true)
+    end
+
+    describe 'prepared statements' do
+      it 'shares one statement pool per raw connection', :aggregate_failures do
+        expect { a.select_all(Widget.where(id: 1).arel) }.not_to raise_error
+        expect { b.select_all(Widget.where(id: 1).arel) }.not_to raise_error
+
+        expect(prepared_statement_names(b).size).to eq(1)
+        expect(raw_pool.stat[:connections]).to eq(1)
+      end
+
+      context 'with a statement limit' do
+        let(:raw_pool_config) { super().merge(statement_limit: 2) }
+
+        it 'deallocates evicted statements on the raw connection they were prepared on', :aggregate_failures do
+          widget_query(a, 'id')
+          widget_query(a, 'length(name)')
+          widget_query(b, 'id + 0')
+
+          expect(prepared_statement_names(b).size).to eq(2)
+          expect { widget_query(a, 'id') }.not_to raise_error
+          expect(prepared_statement_names(a).size).to eq(2)
+        end
+      end
+
+      it 'deallocates statements of an idle raw connection after another adapter clears its cache',
+         :aggregate_failures do
+        widget_query(a)
+        stale = prepared_statement_names(b)
+        b.clear_cache!
+
+        expect { widget_query(a) }.not_to raise_error
+        expect(stale.size).to eq(1)
+        expect(prepared_statement_names(a)).not_to include(*stale)
+      end
+
+      it 'deallocates statements of an idle raw connection after the type map is reloaded', :aggregate_failures do
+        widget_query(a)
+        stale = prepared_statement_names(b)
+        b.send(:reload_type_map)
+
+        expect { widget_query(a) }.not_to raise_error
+        expect(prepared_statement_names(a)).not_to include(*stale)
+      end
+    end
+
+    describe 'notice receiver' do
+      let(:reported) { [] }
+
+      around(:each) do |example|
+        saved = ActiveRecord.db_warnings_action
+        reported = self.reported
+        ActiveRecord.db_warnings_action = -> (warning) { reported << warning }
+        example.run
+      ensure
+        ActiveRecord.db_warnings_action = saved || :ignore
+      end
+
+      def warn_sql(message) = "DO $$ BEGIN RAISE WARNING '#{message}'; END $$"
+
+      def pending_warnings(conn) = conn.instance_variable_get(:@notice_receiver_sql_warnings)
+
+      it 'reports warnings to the adapter that ran the statement', :aggregate_failures do
+        a.execute(warn_sql('from a'))
+        expect(reported.map { |warning| [warning.message, warning.sql] }).to eq([['from a', warn_sql('from a')]])
+        expect(pending_warnings(b)).to be_empty
+
+        b.execute(warn_sql('from b'))
+        expect(reported.map(&:message)).to eq(['from a', 'from b'])
+        expect(reported.last.sql).to eq(warn_sql('from b'))
+        expect(pending_warnings(a)).to be_empty
+      end
+    end
+
+    describe 'session setters' do
+      def set_statements(pattern, &) = capture_sql(&).grep(pattern)
+
+      describe 'schema_search_path=' do
+        before(:each) { ActiveRecord::Base.connection.execute('CREATE SCHEMA IF NOT EXISTS a_schema') }
+        after(:each)  { ActiveRecord::Base.connection.execute('DROP SCHEMA IF EXISTS a_schema') }
+
+        it 'applies the adapter’s search path only while it is attached', :aggregate_failures do
+          default = b.select_value('SHOW search_path')
+          a.schema_search_path = 'a_schema,public'
+
+          expect(a).not_to be_attached
+          expect(set_statements(/SET search_path/) { expect(b.select_value('SHOW search_path')).to eq(default) })
+            .to eq(["SET search_path TO #{default}"])
+          expect(set_statements(/SET search_path/) do
+            expect(a.select_value('SHOW search_path')).to eq('a_schema, public')
+          end).to eq(['SET search_path TO a_schema,public'])
+          expect(set_statements(/SET search_path/) { a.select_value('SELECT 1') }).to be_empty
+          expect(a.schema_search_path).to eq('a_schema,public')
+        end
+
+        it 'never pins or taints', :aggregate_failures do
+          a.schema_search_path = 'a_schema,public'
+
+          expect(a).not_to be_pinned
+          expect(raw_pool.stat[:connections]).to eq(1)
+          expect(set_statements(/DISCARD/) { b.select_value('SELECT 1') }).to be_empty
+        end
+      end
+
+      describe 'client_min_messages=' do
+        it 'applies the adapter’s level only while it is attached', :aggregate_failures do
+          a.client_min_messages = 'notice'
+
+          expect(a).not_to be_attached
+          expect(set_statements(/SET client_min_messages/) { expect(b.client_min_messages).to eq('warning') })
+            .to eq(["SET client_min_messages TO 'warning'"])
+          expect(set_statements(/SET client_min_messages/) { expect(a.client_min_messages).to eq('notice') })
+            .to eq(["SET client_min_messages TO 'notice'"])
+          expect(set_statements(/SET client_min_messages/) { a.select_value('SELECT 1') }).to be_empty
+        end
+      end
+
+      describe 'session_auth=' do
+        let(:role) { 'async_connection_pool_spec_role' }
+
+        before(:each) do
+          ActiveRecord::Base.connection.execute(<<~SQL.squish)
+            DO $$ BEGIN CREATE ROLE #{role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$
+          SQL
+        end
+
+        after(:each) do
+          ActiveRecord::Base.connection_handler.remove_connection_pool(raw_pool_owner)
+          ActiveRecord::Base.connection.execute("DROP ROLE IF EXISTS #{role}")
+        end
+
+        it 'applies the adapter’s session user only while it is attached', :aggregate_failures do
+          user = b.select_value('SELECT current_user')
+          a.session_auth = role
+
+          expect(set_statements(/SET SESSION AUTHORIZATION/) do
+            expect(b.select_value('SELECT current_user')).to eq(user)
+          end).to eq(['SET SESSION AUTHORIZATION DEFAULT'])
+          expect(set_statements(/SET SESSION AUTHORIZATION/) do
+            expect(a.select_value('SELECT current_user')).to eq(role)
+          end).to eq(["SET SESSION AUTHORIZATION #{role}"])
+          expect(set_statements(/SET SESSION AUTHORIZATION/) { a.select_value('SELECT 1') }).to be_empty
+        end
+      end
+    end
+
+    describe 'default timezone' do
+      around(:each) do |example|
+        saved_timezone = ActiveRecord.default_timezone
+        saved_tz = ENV.fetch('TZ', nil)
+        ENV['TZ'] = 'America/New_York'
+        example.run
+      ensure
+        ActiveRecord.default_timezone = saved_timezone
+        ENV['TZ'] = saved_tz
+      end
+
+      let(:sql) { "SELECT TIMESTAMP '2026-01-01 12:00:00'" }
+
+      it 'decodes timestamps per the attached adapter’s timezone', :aggregate_failures do
+        ActiveRecord.default_timezone = :utc
+        expect(a.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
+
+        ActiveRecord.default_timezone = :local
+        expect(b.select_value(sql)).to eq(Time.utc(2026, 1, 1, 17)) # noon in New York
+
+        ActiveRecord.default_timezone = :utc
+        expect(a.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
+        expect(b.select_value(sql)).to eq(Time.utc(2026, 1, 1, 12))
+      end
+    end
+
+    describe 'SET inside a transaction' do
+      it 'pins, then resets the raw connection with DISCARD ALL when the lease ends', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.transaction { conn.execute("SET x.y = '1'") }
+        raw = raw_of(conn)
+
+        expect(conn).to be_pinned
+        expect(set_statements(/DISCARD ALL/) { pool.release_connection }).to eq(['DISCARD ALL'])
+        expect(b.select_value('SHOW x.y')).to eq('')
+        expect(b.pin { raw_of(b) }).to equal(raw)
+      end
+
+      def set_statements(pattern, &) = capture_sql(&).grep(pattern)
+    end
+
+    describe '#reset' do
+      it 'runs DISCARD ALL then configures the connection again', :aggregate_failures do
+        a.pin do
+          a.execute('SET intervalstyle = postgres')
+          sqls = capture_sql { expect(handler.reset(a, entry_of(a))).to be(true) }
+
+          expect(sqls.index('DISCARD ALL')).to be < sqls.index('SET intervalstyle = iso_8601')
+          expect(a.select_value('SHOW intervalstyle')).to eq('iso_8601')
+        end
+      end
+    end
+
+    describe 'advisory locks' do
+      def advisory_locks = ActiveRecord::Base.connection.select_value(<<~SQL.squish)
+        SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4242
+      SQL
+
+      it 'pins from get_advisory_lock until the matching release_advisory_lock', :aggregate_failures do
+        expect(a.get_advisory_lock(4242)).to be(true)
+        expect(a.get_advisory_lock(4242)).to be(true)
+        expect([a.pinned?, a.attached?]).to eq([true, true])
+
+        expect(a.release_advisory_lock(4242)).to be(true)
+        expect(a).to be_pinned
+
+        expect(a.release_advisory_lock(4242)).to be(true)
+        expect([a.pinned?, a.attached?]).to eq([false, false])
+        expect(capture_sql { b.select_value('SELECT 1') }).not_to include('DISCARD ALL')
+        expect(advisory_locks).to eq(0)
+      end
+
+      it 'does not pin when the lock is not acquired', :aggregate_failures do
+        other = ActiveRecord::Base.connection
+        other.get_advisory_lock(4242)
+
+        expect(a.get_advisory_lock(4242)).to be(false)
+        expect(a).not_to be_pinned
+      ensure
+        other&.release_advisory_lock(4242)
+      end
+
+      it 'releases a lock still held when the lease ends', :aggregate_failures do
+        conn = pool.lease_connection
+        conn.get_advisory_lock(4242)
+        pool.release_connection
+
+        expect(advisory_locks).to eq(0)
+        expect(raw_pool.stat[:connections]).to eq(1)
+      end
+
+      context 'with session_state: :raise' do
+        let(:raw_pool_config) { super().merge(session_state: :raise) }
+
+        it 'takes and releases the lock' do
+          expect([a.get_advisory_lock(4242), a.release_advisory_lock(4242)]).to eq([true, true])
+        end
+      end
+    end
+
+    describe '#clean?' do
+      it 'is false while the transaction status is not idle', :aggregate_failures do
+        a.transaction do
+          a.execute('SELECT 1')
+          expect(handler.clean?(entry_of(a))).to be(false)
+        end
+        a.pin { expect(handler.clean?(entry_of(a))).to be(true) }
+      end
+    end
+
+    describe 'a stopped fiber' do
+      it 'removes the raw connection its statement was running on', :aggregate_failures do
+        a
+        Sync do |task|
+          sleeper = task.async { a.select_value('SELECT pg_sleep(5)') }
+          sleep(0.05)
+          sleeper.stop
+        end
+
+        expect(raw_pool.stat[:connections]).to eq(0)
+        expect(a).not_to be_attached
+        expect(b.select_value('SELECT 1')).to eq(1)
+      end
+    end
+
+    describe 'fork' do
+      it 'leaves the parent’s session open when the child discards and finishes its raw connections',
+         :aggregate_failures do
+        conn = pool.lease_connection
+        conn.execute('SELECT 1')
+        raw = conn.pin { raw_of(conn) }
+
+        pid = Process.fork do
+          pool.discard!
+          raw.finish
+          Process.exit!(0)
+        end
+        Process.wait(pid)
+
+        expect(conn.select_value('SELECT 1')).to eq(1)
+        expect(conn.pin { raw_of(conn) }).to equal(raw)
+      end
+    end
+  end
+end

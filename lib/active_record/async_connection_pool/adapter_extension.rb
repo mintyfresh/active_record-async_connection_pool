@@ -106,6 +106,16 @@ module ActiveRecord
         async_detach_if_idle
       end
 
+      # Releases one lease pin before the lease ends, eg. once the last advisory lock is released.
+      #
+      #: (Symbol reason) -> void
+      def release_lease_pin!(reason) # :nodoc:
+        return unless @async_lease_pins.delete(reason)
+
+        async_sync_pinned
+        async_detach_if_idle
+      end
+
       # Runs the block without session-state detection, for statements the gem or a handler issues itself.
       #
       #: [T] () { () -> T } -> T
@@ -264,7 +274,7 @@ module ActiveRecord
 
         @lock.synchronize do
           async_attach! unless @async_entry
-          async_hold { super }
+          async_hold { async_in_flight { super } }
         end
       end
 

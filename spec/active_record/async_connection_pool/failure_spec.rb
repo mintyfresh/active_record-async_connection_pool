@@ -25,6 +25,28 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(raw_pool.stat).to include(connections: 1, idle: 1)
   end
 
+  it 'interruption mid-statement removes the entry even when clean? is true', :aggregate_failures do
+    interrupt = Class.new(Exception) # rubocop:disable Lint/InheritException
+    conn = pool.lease_connection
+    conn.execute('SELECT 1')
+    allow(conn).to receive(:perform_query).and_raise(interrupt)
+
+    expect { conn.execute('SELECT 1') }.to raise_error(interrupt)
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat[:connections]).to eq(0)
+  end
+
+  it 'error mid-statement removes the entry when the handler says a statement is still running',
+     :aggregate_failures do
+    allow(raw_pool.handler).to receive(:in_flight?).and_return(true)
+    conn = pool.lease_connection
+    conn.execute('SELECT 1')
+    allow(conn).to receive(:perform_query).and_raise(ActiveRecord::StatementInvalid, 'timeout')
+
+    expect { conn.execute('SELECT 1') }.to raise_error(ActiveRecord::StatementInvalid, 'timeout')
+    expect(raw_pool.stat[:connections]).to eq(0)
+  end
+
   it 'nested transactions detach only after the outermost commit', :aggregate_failures do
     conn = pool.lease_connection
     conn.transaction do

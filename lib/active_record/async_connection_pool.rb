@@ -12,6 +12,7 @@ require 'active_record/async_connection_pool/handler'
 require 'active_record/async_connection_pool/adapter_extension'
 require 'active_record/async_connection_pool/pool_extension'
 require 'active_record/async_connection_pool/handlers/sqlite3'
+require 'active_record/async_connection_pool/handlers/postgresql'
 
 module ActiveRecord
   # Lets fibers share a small pool of physical database connections, attaching one to a fiber only while it runs

@@ -109,6 +109,19 @@ module ActiveRecord
         raise NotImplementedError, "#{self.class.name}#healthy?"
       end
 
+      # Lets go of a raw connection inherited across fork without closing it, so the parent's session is untouched
+      # even when the child later frees the driver object.
+      #
+      #: (untyped _raw) -> void
+      def discard(_raw); end
+
+      # Whether a statement is still running on the raw connection, as when the fiber that sent it was interrupted.
+      #
+      #: (untyped _raw) -> bool
+      def in_flight?(_raw)
+        false
+      end
+
       # How the database lexes quotes and comments, for `SessionState`: `:postgresql`, `:sqlite`, `:mysql`, or `:any`
       # to read SQL as all of them would.
       #
@@ -125,13 +138,23 @@ module ActiveRecord
         []
       end
 
+      # Patterns matched case-insensitively anywhere in each statement's code, with quoted text and comments blanked
+      # (see `SessionState.code`), for forms such as function calls that need not start the statement. `\A` anchors
+      # one at the start of the statement.
+      #
+      #: () -> Array[Regexp | String]
+      def session_state_code_patterns
+        []
+      end
+
       # Whether the statement leaves state in the database session that later statements may depend on. `sql` may hold
       # several statements. Not called for statements Rails or the handler issue themselves (`configure_connection`,
       # `reset`).
       #
       #: (String sql) -> bool
       def session_state_statement?(sql)
-        SessionState.matches?(sql, session_state_patterns, dialect: sql_dialect)
+        SessionState.matches?(sql, session_state_patterns, dialect: sql_dialect) ||
+          SessionState.code_matches?(sql, session_state_code_patterns, dialect: sql_dialect)
       end
     end
   end

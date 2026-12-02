@@ -23,11 +23,18 @@ module ActiveRecord
       #: untyped
       attr_reader :handler
 
+      # Bumped when an adapter clears its statement cache, eg. after a schema change. Statements prepared on a raw
+      # connection under an older generation are deallocated before it is used again.
+      #
+      #: Integer
+      attr_reader :statement_generation
+
       #: (handler: untyped, size: Integer, checkout_timeout: Numeric) -> void
       def initialize(handler:, size:, checkout_timeout:)
         @handler = handler
         @size = size
         @checkout_timeout = checkout_timeout
+        @statement_generation = 0
         @mutex = Thread::Mutex.new
         @idle = [] #: Array[RawEntry]
         @busy = [] #: Array[RawEntry]
@@ -106,14 +113,27 @@ module ActiveRecord
         end
       end
 
-      # Drops every entry without closing it, for use after fork (the connections belong to the parent).
+      #: () -> Integer
+      def bump_statement_generation!
+        @mutex.synchronize { @statement_generation += 1 }
+      end
+
+      # Drops every entry without closing it, for use after fork (the connections belong to the parent). The handler
+      # detaches each from the parent's session.
       #
       #: () -> void
       def discard!
-        @mutex.synchronize do
+        entries = @mutex.synchronize do
+          taken = @idle + @busy
           @idle.clear
           @busy.clear
           @reserved = 0
+          taken
+        end
+        entries.each do |entry|
+          @handler.discard(entry.raw)
+        rescue StandardError
+          nil
         end
       end
 
