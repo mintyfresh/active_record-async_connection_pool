@@ -245,6 +245,32 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     end
   end
 
+  it 'reset! while detached attaches nothing', :aggregate_failures do
+    conn = pool.lease_connection
+    conn.execute('SELECT 1')
+    conn.reset!
+
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(busy: 0, idle: 1)
+  end
+
+  it 'reset! while attached replaces the raw connection and detaches after the pin', :aggregate_failures do
+    conn = pool.lease_connection
+    old_raw = new_raw = nil
+    conn.pin do
+      conn.execute('SELECT 1')
+      old_raw = raw_of(conn)
+      conn.reset!
+      new_raw = raw_of(conn)
+    end
+
+    expect(old_raw).to be_closed
+    expect(new_raw).not_to be_nil
+    expect(new_raw).not_to equal(old_raw)
+    expect(conn).not_to be_attached
+    expect(raw_pool.stat).to include(connections: 1, busy: 0, idle: 1)
+  end
+
   it 'sizes the adapter pool for many leases' do
     expect(pool.size).to eq(1024)
   end

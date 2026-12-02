@@ -146,8 +146,21 @@ module ActiveRecord
         @lock.synchronize do
           next async_hold { super } if @async_entry
 
-          enable_lazy_transactions!
-          reset_transaction(restore: restore_transactions) { clear_cache!(new_connection: true) }
+          async_reset_detached(restore_transactions)
+        end
+      end
+
+      # Overridden on its own because SQLite3Adapter aliases it to the original `reconnect!`, which bypasses the
+      # override above. Detached, there is no connection to reset.
+      #
+      #: () -> untyped
+      def reset!
+        return super unless async_raw_pool
+
+        @lock.synchronize do
+          next async_hold { super } if @async_entry
+
+          async_reset_detached(false)
         end
       end
 
@@ -243,6 +256,12 @@ module ActiveRecord
 
         async_drop(@async_entry) if @async_entry
         async_attach!(configure: false)
+      end
+
+      #: (bool restore_transactions) -> void
+      def async_reset_detached(restore_transactions)
+        enable_lazy_transactions!
+        reset_transaction(restore: restore_transactions) { clear_cache!(new_connection: true) }
       end
 
       #: () -> bool
