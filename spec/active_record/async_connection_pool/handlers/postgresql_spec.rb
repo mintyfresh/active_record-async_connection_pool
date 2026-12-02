@@ -147,6 +147,38 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         end
       end
 
+      # A schema change from another process does not bump the statement generation, so a cached plan can go stale
+      # and the stale-plan handling ActiveRecord applies must still work on pooled raw connections.
+      context 'when another process changes the table' do
+        let(:outside) { PG.connect(ENV.fetch('DATABASE_URL')) }
+
+        def change_widgets = outside.exec('ALTER TABLE widgets ADD COLUMN stale_plan_spec integer')
+
+        after(:each) do
+          outside.exec('ALTER TABLE widgets DROP COLUMN IF EXISTS stale_plan_spec')
+          outside.close
+        end
+
+        it 'raises PreparedStatementCacheExpired in a transaction, and the retry prepares it again',
+           :aggregate_failures do
+          a.transaction { widget_query(a) }
+          stale = prepared_statement_names(a)
+          change_widgets
+
+          expect { a.transaction { widget_query(a) } }.to raise_error(ActiveRecord::PreparedStatementCacheExpired)
+          expect { a.transaction { widget_query(a) } }.not_to raise_error
+          expect(stale.size).to eq(1)
+          expect(prepared_statement_names(a)).not_to include(*stale)
+        end
+
+        it 'prepares it again transparently outside a transaction', :aggregate_failures do
+          widget_query(a)
+          change_widgets
+
+          expect(widget_query(a).columns).to include('stale_plan_spec')
+        end
+      end
+
       it 'deallocates statements of an idle raw connection after another adapter clears its cache',
          :aggregate_failures do
         widget_query(a)
