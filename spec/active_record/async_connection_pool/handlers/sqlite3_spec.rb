@@ -91,10 +91,18 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
   end
 
   describe '#reset' do
-    it 'returns false, so a tainted raw connection is closed' do
-      entry = ActiveRecord::AsyncConnectionPool::RawEntry.new(nil)
+    let(:entry) { ActiveRecord::AsyncConnectionPool::RawEntry.new(nil) }
 
-      expect(handler_for(database: ':memory:').reset(nil, entry)).to be(false)
+    it 'returns false, so a tainted raw connection is closed' do
+      expect(handler_for(database: 'db/test.sqlite3').reset(nil, entry)).to be(false)
+    end
+
+    it 'returns false for a shared in-memory database' do
+      expect(handler_for(database: 'file::memory:?cache=shared').reset(nil, entry)).to be(false)
+    end
+
+    it 'returns true for a private in-memory database, whose only raw connection holds the data' do
+      expect(handler_for(database: ':memory:').reset(nil, entry)).to be(true)
     end
   end
 
@@ -264,6 +272,57 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::SQLite3 do
       ensure
         pool.checkin(writer) if writer
         pool.checkin(reader) if reader
+      end
+
+      describe 'a tainted raw connection' do
+        let(:log) { StringIO.new }
+
+        def lease_with_data
+          conn = pool.lease_connection
+          allow(conn).to receive(:logger).and_return(ActiveSupport::Logger.new(log))
+          conn.execute('CREATE TABLE kept (c)')
+          conn.execute('INSERT INTO kept VALUES (42)')
+          conn
+        end
+
+        it 'is kept after session state outside a pin, with a warning', :aggregate_failures do
+          lease_with_data.execute('PRAGMA foreign_keys = OFF')
+          pool.release_connection
+
+          expect(raw_pool.stat).to include(connections: 1, idle: 1)
+          expect(pool.lease_connection.select_value('SELECT c FROM kept')).to eq(42)
+          expect(log.string).to include('cannot be reset')
+        end
+
+        it 'is kept after the raw_connection accessor', :aggregate_failures do
+          lease_with_data.raw_connection
+          pool.release_connection
+
+          expect(raw_pool.stat).to include(connections: 1, idle: 1)
+          expect(pool.lease_connection.select_value('SELECT c FROM kept')).to eq(42)
+          expect(log.string.scan('cannot be reset').size).to eq(1)
+        end
+
+        it 'warns once per raw connection' do
+          conn = lease_with_data
+          2.times do
+            conn.pin { conn.execute('PRAGMA cache_size = 100') }
+          end
+
+          expect(log.string.scan('cannot be reset').size).to eq(1)
+        end
+
+        it 'is kept, rolled back, when left in a transaction', :aggregate_failures do
+          conn = lease_with_data
+          conn.pin do
+            conn.raw_connection.execute('BEGIN')
+            conn.raw_connection.execute('INSERT INTO kept VALUES (1)')
+          end
+          pool.release_connection
+
+          expect(raw_pool.stat).to include(connections: 1, idle: 1)
+          expect(pool.lease_connection.select_values('SELECT c FROM kept')).to eq([42])
+        end
       end
     end
   end

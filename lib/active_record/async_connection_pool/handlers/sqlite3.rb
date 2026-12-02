@@ -55,7 +55,17 @@ module ActiveRecord
         #
         #: (Integer requested) -> Integer
         def max_raw_connections(requested)
-          self.class.memory_database?(db_config.database.to_s) ? 1 : requested
+          private_memory_database? ? 1 : requested
+        end
+
+        # Closing the only raw connection to a private in-memory database would delete the database, so it is kept
+        # even when its session state is unknown. Every fiber shares that one connection by design anyway.
+        #
+        #: () -> bool
+        def private_memory_database?
+          return @private_memory_database if defined?(@private_memory_database)
+
+          @private_memory_database = self.class.memory_database?(db_config.database.to_s)
         end
 
         # Prepared statements belong to the raw connection they were prepared on, so the adapter uses that
@@ -82,25 +92,49 @@ module ActiveRecord
           sql.match?(HINT) && super
         end
 
-        # A `read_uncommitted` setting not restored leaves the raw connection in an unknown state.
+        # A `read_uncommitted` setting not restored leaves the raw connection in an unknown state. A transaction left
+        # open on a private in-memory database is rolled back, since that raw connection is kept regardless.
         #
         #: (untyped adapter, RawEntry entry) -> void
         def release(adapter, entry)
           entry.taint! if entry.state.key?(:previous_read_uncommitted)
           adapter.instance_variable_set(:@statements, nil)
+          raw = entry.raw
+          return unless private_memory_database? && !raw.closed? && raw.transaction_active?
+
+          begin
+            raw.rollback
+          rescue StandardError
+            nil
+          end
         end
 
         # SQLite has no way to clear a connection's session (pragmas, temp schema, attached databases), so a tainted
-        # raw connection is closed.
+        # raw connection is closed. On a private in-memory database it is kept instead, with a warning, once per raw
+        # connection, that its session state carries over.
         #
-        #: (untyped _adapter, RawEntry _entry) -> bool
-        def reset(_adapter, _entry) # rubocop:disable Naming/PredicateMethod
-          false
+        #: (untyped adapter, RawEntry entry) -> bool
+        def reset(adapter, entry) # rubocop:disable Naming/PredicateMethod
+          return false unless private_memory_database?
+
+          unless entry.state[:session_state_warned]
+            entry.state[:session_state_warned] = true
+            (adapter&.logger || ActiveRecord::Base.logger)&.warn(
+              "Session state on the in-memory SQLite database #{db_config.database.inspect} cannot be reset, so it " \
+              'carries over to whichever fiber uses the database next.'
+            )
+          end
+          true
         end
 
+        # The raw connection to a private in-memory database is kept unless it is closed.
+        #
         #: (RawEntry entry) -> bool
         def clean?(entry)
-          !entry.raw.closed? && !entry.raw.transaction_active?
+          raw = entry.raw
+          return !raw.closed? if private_memory_database?
+
+          !raw.closed? && !raw.transaction_active?
         end
 
         #: (untyped raw) -> void
