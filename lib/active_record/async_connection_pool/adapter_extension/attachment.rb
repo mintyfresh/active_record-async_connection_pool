@@ -13,6 +13,7 @@ module ActiveRecord
         def release_lease_pin!(reason) # :nodoc:
           return unless @async_lease_pins.delete(reason)
 
+          async_instrument_unpin(reason)
           async_sync_pinned
           async_detach_if_idle
         end
@@ -22,13 +23,27 @@ module ActiveRecord
         #
         #: () -> void
         def drop_raw_connection! # :nodoc:
-          @async_lease_pins.clear
+          async_clear_lease_pins
           return unless (entry = @async_entry)
 
           async_drop(entry)
         end
 
       private
+
+        # Lease pins end with an `unpin` event each, as they started with a `pin` event.
+        #
+        #: () -> void
+        def async_clear_lease_pins
+          reasons = @async_lease_pins.dup
+          @async_lease_pins.clear
+          reasons.each { |reason| async_instrument_unpin(reason) }
+        end
+
+        #: (Symbol reason) -> void
+        def async_instrument_unpin(reason)
+          ActiveSupport::Notifications.instrument(UNPIN, reason:, connection: self)
+        end
 
         #: () -> void
         def async_sync_pinned

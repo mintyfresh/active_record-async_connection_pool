@@ -236,12 +236,18 @@ Instrumented with `ActiveSupport::Notifications`:
 |-----------------------------------------------------|--------------------------|------------------------------------------------------------------|
 | `attach.active_record_async_connection_pool`        | `connection`             | An adapter attaches a raw connection (a block)                   |
 | `detach.active_record_async_connection_pool`        | `connection`, `closed`   | An adapter gives it back; `closed` if closed instead of returned |
-| `pin.active_record_async_connection_pool`           | `reason`                 | A pin starts (a block for `pin { }`)                             |
+| `pin.active_record_async_connection_pool`           | `reason`                 | A pin starts (for `pin { }`, a block spanning the pin)           |
+| `unpin.active_record_async_connection_pool`         | `reason`, `connection`   | A lease pin ends                                                 |
 | `wait.active_record_async_connection_pool`          | `wait_time`              | A fiber waits for a raw connection (a block)                     |
 | `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`) | A statement was pinned under `session_state: :pin`               |
 
 `reason` is `:explicit` for `pin { }`, and for lease pins `:session_state`, `:raw_connection`, `:advisory_lock`,
 `:pin_connection` (a pinned connection, as in transactional tests) or `:preconnect`.
+
+A `pin { }` is one `pin` event whose start and finish are the pin's, so its duration is how long the raw connection
+was pinned. A lease pin has no block to span: it fires `pin` (an instant event) when it starts and `unpin`, with the
+same `reason`, when it ends, which is when the lease ends, the last advisory lock is released, or the adapter is
+disconnected.
 
 ```ruby
 ActiveSupport::Notifications.subscribe('wait.active_record_async_connection_pool') do |event|

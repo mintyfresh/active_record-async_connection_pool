@@ -13,6 +13,7 @@ module ActiveRecord
       ATTACH = 'attach.active_record_async_connection_pool'
       DETACH = 'detach.active_record_async_connection_pool'
       PIN = 'pin.active_record_async_connection_pool'
+      UNPIN = 'unpin.active_record_async_connection_pool'
       SESSION_STATE = 'session_state.active_record_async_connection_pool'
 
       include Attachment
@@ -106,7 +107,7 @@ module ActiveRecord
         async_forget_lost_transaction
         return if @async_lease_pins.empty?
 
-        @async_lease_pins.clear
+        async_clear_lease_pins
         async_sync_pinned
         async_detach_if_idle
       end
@@ -182,7 +183,7 @@ module ActiveRecord
           entry = @async_entry
           super
         ensure
-          @async_lease_pins.clear
+          async_clear_lease_pins
           async_drop(entry) if entry
         end
       end
@@ -195,7 +196,7 @@ module ActiveRecord
       ensure
         if (entry = @async_entry)
           async_forget(entry)
-          @async_lease_pins.clear
+          async_clear_lease_pins
         end
       end
 

@@ -34,6 +34,43 @@ RSpec.shared_examples 'raw pool notifications' do
     expect(pins).to include(a_hash_including(reason: :raw_connection))
   end
 
+  it 'spans pin { } with the pin event, from start to end', :aggregate_failures do
+    events = []
+    started = -> (name, _id, payload) { events << [:start, name, payload[:reason]] }
+    finished = -> (name, _id, payload) { events << [:finish, name, payload[:reason]] }
+    listener = Struct.new(:start, :finish) do
+      def start(...) = self[:start].call(...)
+      def finish(...) = self[:finish].call(...)
+    end.new(started, finished)
+    subscriber = ActiveSupport::Notifications.subscribe('pin.active_record_async_connection_pool', listener)
+    conn.pin { events << [:inside] }
+
+    expect(events).to eq([[:start, 'pin.active_record_async_connection_pool', :explicit], [:inside],
+                          [:finish, 'pin.active_record_async_connection_pool', :explicit],])
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  it 'fires unpin with the reason when a lease pin is released', :aggregate_failures do
+    conn.raw_connection
+    unpins = payloads(:unpin) { pool.release_connection }
+
+    expect(unpins).to contain_exactly(a_hash_including(reason: :raw_connection, connection: conn))
+  end
+
+  it 'fires unpin when an adapter with a lease pin is disconnected' do
+    conn.raw_connection
+    unpins = payloads(:unpin) { conn.disconnect! }
+
+    expect(unpins).to contain_exactly(a_hash_including(reason: :raw_connection))
+  end
+
+  it 'fires no unpin for pin { }' do
+    unpins = payloads(:unpin) { conn.pin { conn.select_value('SELECT 1') } }
+
+    expect(unpins).to be_empty
+  end
+
   it 'fires wait with the time spent waiting', :aggregate_failures do
     pinned  = Thread::Queue.new
     release = Thread::Queue.new
