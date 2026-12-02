@@ -1,0 +1,297 @@
+# ActiveRecord::AsyncConnectionPool
+
+Lets fibers share a small pool of physical database connections, so the number of connections doesn't grow with the
+number of concurrent fibers. For Rails apps on fiber servers (Falcon) and fiber job runners.
+
+Requires Ruby >= 3.3 and ActiveRecord >= 8.1.
+
+## Why?
+
+With `config.active_support.isolation_level = :fiber`, ActiveRecord gives every fiber its own lease in the connection
+pool. Once any code takes a sticky lease (`lease_connection`, `.connection`, both used widely by Rails and gems), the
+fiber holds that physical connection until the request or job ends. A fiber waiting on an HTTP call, a sleep, or an
+idle stream (SSE, MCP, websockets) keeps its connection while doing nothing, so concurrency is capped by the pool size,
+which is capped by what the database accepts.
+
+With `raw_pool: true`, ActiveRecord still hands every fiber its own adapter (the pool of adapters is large by default),
+but adapters don't own a physical connection. Physical ("raw") connections live in a small shared raw pool, and an
+adapter attaches one only while it:
+
+- runs a statement,
+- has a transaction open (from `BEGIN` to `COMMIT` or `ROLLBACK`), or
+- is pinned (explicitly with `pin { }`, or because it changed session state, see below).
+
+Otherwise the raw connection goes back to the pool for other fibers.
+
+## Installation
+
+Add this line to your application's Gemfile:
+
+```ruby
+gem 'active_record-async_connection_pool'
+```
+
+And then execute:
+
+```bash
+$ bundle
+```
+
+Enable it per database in `config/database.yml`, and set the isolation level to `:fiber`:
+
+```yaml
+production:
+  adapter: postgresql
+  database: app_production
+  raw_pool: true
+  max_raw_connections: 10
+```
+
+```ruby
+# config/application.rb
+config.active_support.isolation_level = :fiber
+```
+
+Without `raw_pool: true` a database behaves exactly as stock ActiveRecord.
+
+### Configuration
+
+These keys go in the database's `database.yml` entry:
+
+| Key                   | Default                                                  | Meaning                                                 |
+|-----------------------|----------------------------------------------------------|---------------------------------------------------------|
+| `raw_pool`            | off                                                      | Enables the gem for this database                       |
+| `max_raw_connections` | 5                                                        | Physical connections the raw pool opens at most         |
+| `session_state`       | `ActiveRecord::AsyncConnectionPool.session_state` (`:pin`) | `:pin` or `:raise`, see [Session state](#session-state) |
+| `reset_on_checkin`    | `ActiveRecord::AsyncConnectionPool.reset_on_checkin` (`false`) | Reset every raw connection when it returns to the pool |
+
+The adapter pool, which limits fibers holding an adapter, is sized by `max_connections` (or `pool`) when set. When
+neither is set it is raised to 1024, since the raw pool is what limits real connections.
+
+The defaults for `session_state` and `reset_on_checkin` can be changed globally, for example in an initializer:
+
+```ruby
+ActiveRecord::AsyncConnectionPool.session_state = :raise
+ActiveRecord::AsyncConnectionPool.reset_on_checkin = true
+```
+
+A database's own key overrides them. `session_state` is validated when `raw_pool` is on, and raises `ArgumentError`
+unless it is `pin` or `raise`.
+
+A waiter for a raw connection waits up to the pool's `checkout_timeout`, then raises
+`ActiveRecord::ConnectionTimeoutError`.
+
+### Falcon
+
+```ruby
+# config/application.rb
+config.active_support.isolation_level = :fiber
+```
+
+```yaml
+# config/database.yml
+production:
+  adapter: postgresql
+  url: <%= ENV['DATABASE_URL'] %>
+  raw_pool: true
+  max_raw_connections: 5
+```
+
+A Falcon process can then hold thousands of open streams and in-flight requests on 5 database connections. Use
+`max_raw_connections` per process, as you would the pool size.
+
+### Supported adapters
+
+| Adapter      | Supported | Queries yield to other fibers                      |
+|--------------|-----------|----------------------------------------------------|
+| `postgresql` | yes       | yes                                                |
+| `trilogy`    | yes       | yes                                                |
+| `sqlite3`    | yes       | no, a query blocks the thread (it runs in-process) |
+| `mysql2`     | no        | no, its C calls block the reactor                  |
+
+Subclasses of a supported adapter class inherit its support, except CockroachDB's adapter, which is refused. An
+unsupported adapter with `raw_pool: true` raises `ActiveRecord::AsyncConnectionPool::UnsupportedAdapterError` at boot.
+
+## Pinning
+
+`pin` keeps the same raw connection attached for the block. Use it for anything that lives in the database session:
+`SET`, `LISTEN`, temp tables, session advisory locks, and so on. It's available on the connection and on the pool:
+
+```ruby
+ActiveRecord::Base.connection_pool.pin do |connection|
+  connection.execute('SET statement_timeout = 5000')
+  connection.execute('LISTEN events')
+  # ...
+end
+
+ActiveRecord::Base.with_connection do |connection|
+  connection.pin do
+    connection.execute('CREATE TEMPORARY TABLE ids (id bigint)')
+    # ...
+  end
+end
+```
+
+The pool form leases a connection, pins it for the block and yields it. Without `raw_pool`, `pin` just yields.
+
+`connection.raw_connection` (the driver's connection) pins the raw connection until the lease ends and taints it, as its
+session state is unknown afterwards. The `get_advisory_lock` and `release_advisory_lock` adapter methods (PostgreSQL and
+trilogy) pin from the first lock until the last is released.
+
+## Session state
+
+Session state (a `SET`, a `LISTEN`, a temp table) belongs to a raw connection, which other fibers will use next. The
+gem reads each statement's SQL, and when one leaves state in the session:
+
+- inside a `pin { }`, the raw connection is tainted: when the pin ends it is reset or closed instead of being shared as
+  is;
+- outside a pin, the policy in `session_state` applies:
+  - `:pin` (the default) pins the adapter's raw connection until the lease ends (the request or job), taints it, logs a
+    warning (with the calling line) and instruments `session_state`;
+  - `:raise` raises `ActiveRecord::AsyncConnectionPool::UnpinnedSessionStateError`, so such statements are found in
+    development and tests.
+
+```ruby
+connection.execute('SET statement_timeout = 5000')
+# :pin    => the connection stays pinned until the lease ends, with a warning
+# :raise  => raises UnpinnedSessionStateError
+
+connection.pin { connection.execute('SET statement_timeout = 5000') } # fine under both
+```
+
+Statements run by Rails or the gem themselves (`configure_connection`, resets) aren't checked.
+
+### What is detected
+
+Statements are split and lexed the way the database does, so quoted text and comments are ignored.
+
+PostgreSQL:
+
+- `SET` (but not `SET LOCAL`, `SET TRANSACTION`, `SET CONSTRAINTS`), `RESET`, `set_config(..., false)` (anything but a
+  literal `true` third argument)
+- `LISTEN`, `PREPARE` (but not `PREPARE TRANSACTION`), `LOAD`
+- `CREATE TEMP TABLE` and `SELECT ... INTO TEMP` unless `ON COMMIT DROP`
+- `DECLARE ... WITH HOLD`
+- `pg_advisory_lock`, `pg_advisory_lock_shared` and the `pg_try_` forms (not the transaction-scoped `xact` forms)
+- `DO` and `CALL`, whatever they contain
+
+SQLite:
+
+- `PRAGMA name = value` and `PRAGMA name(value)` (reading pragmas and `table_info` and the like are not)
+- `ATTACH`, `DETACH`, `load_extension()`
+- `CREATE TEMP ...` objects, and objects created in the `temp` schema
+
+MySQL (trilogy):
+
+- every `SET`, including `SET TRANSACTION`, and `CALL`
+- user variables assigned with `:=` or `INTO @var`
+- `GET_LOCK()`, `CREATE TEMPORARY TABLE`, `PREPARE`
+- `LOCK TABLES`, `LOCK INSTANCE`, `FLUSH TABLES ... WITH READ LOCK`, `USE`, `HANDLER`
+- lexing follows the session's `sql_mode` (`NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES`)
+
+### Reset
+
+A tainted raw connection is made clean before another fiber gets it, when it's detached (`reset_on_checkin: true` does
+this for every raw connection):
+
+- PostgreSQL runs `DISCARD ALL` and configures the connection again
+- SQLite and MySQL can't reset a session in place, so the raw connection is closed (a new one is opened when needed)
+
+A connection that can't be reset, or is in a transaction or broken, is closed.
+
+### Limitations
+
+- Detection reads SQL text only. Functions, triggers, stored procedures and dynamic SQL can change session state
+  invisibly (`SELECT my_function()` that runs a `SET`). Wrap such calls in `pin { }`, or set `reset_on_checkin: true`.
+  PostgreSQL's `DO` and `CALL` and MySQL's `CALL` are always treated as changing state.
+- Private in-memory SQLite databases (`:memory:`, `mode=memory` without `cache=shared`) have a single raw connection,
+  shared by every fiber. Closing it would delete the database, so a tainted one is kept, and a warning is logged once
+  that session state carries over.
+- SQLite blocks the thread during a query, so pooling there frees idle fibers' connections but queries don't overlap.
+  Trilogy yields during a query. `mysql2` isn't supported.
+- On MySQL, Rails' `quote_string` borrows a raw connection (it escapes through the driver).
+- MariaDB's `/*M!...*/` executable comments are lexed as code, as MySQL's `/*!...*/` are. On MySQL proper, `/*M!...*/`
+  is an ordinary comment, so detection can read a statement hidden in one as a real statement and a crafted statement
+  can slip past it there. Don't rely on detection as a security boundary.
+- Schema changes made by another process surface as `ActiveRecord::PreparedStatementCacheExpired` inside
+  transactions, exactly as in stock Rails.
+
+## Notifications
+
+Instrumented with `ActiveSupport::Notifications`:
+
+| Name                                                | Payload                      | When                                              |
+|-----------------------------------------------------|------------------------------|---------------------------------------------------|
+| `attach.active_record_async_connection_pool`        | `connection`                 | An adapter attaches a raw connection (a block)    |
+| `detach.active_record_async_connection_pool`        | `connection`, `closed`       | An adapter gives it back; `closed` if it was closed instead of returned |
+| `pin.active_record_async_connection_pool`           | `reason`                     | A pin starts (a block for `pin { }`)              |
+| `wait.active_record_async_connection_pool`          | `wait_time`                  | A fiber waits for a raw connection (a block)      |
+| `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`)     | A statement was pinned under `session_state: :pin` |
+
+`reason` is `:explicit` for `pin { }`, and for lease pins `:session_state`, `:raw_connection`, `:advisory_lock`,
+`:pin_connection` (a pinned connection, as in transactional tests) or `:preconnect`.
+
+```ruby
+ActiveSupport::Notifications.subscribe('wait.active_record_async_connection_pool') do |event|
+  Rails.logger.warn("raw pool wait: #{event.payload[:wait_time]}s")
+end
+```
+
+## Pool stats
+
+`connection_pool.stat` gains a `raw` key:
+
+```ruby
+ActiveRecord::Base.connection_pool.stat[:raw]
+# => { size: 5, connections: 3, busy: 1, idle: 2, waiting: 0, pinned: 1 }
+```
+
+- `size`: the limit (`max_raw_connections`)
+- `connections`: raw connections open now (busy + idle)
+- `busy`, `idle`: those attached to an adapter, and those waiting in the pool
+- `waiting`: fibers waiting for a raw connection
+- `pinned`: busy connections that are pinned
+
+## Pool maintenance
+
+ActiveRecord's pool maintenance applies to the raw connections as well:
+
+| ActiveRecord                       | Raw pool                                                                              |
+|------------------------------------|---------------------------------------------------------------------------------------|
+| `idle_timeout` (`flush`)           | closes idle raw connections unused for longer                                         |
+| `max_age` (`retire_old_connections`) | retires idle raw connections older than that                                        |
+| `keepalive` (`keep_alive`)         | health checks idle raw connections unused for longer, closing unhealthy ones          |
+| `min_connections` (`preconnect`)   | opens raw connections up to the minimum, no further than `max_raw_connections`        |
+| `recycle!`                         | marks the raw connections for replacement                                             |
+| `disconnect`, `discard!` (fork)    | closes the raw connections, or drops them without closing after fork                  |
+
+A private in-memory SQLite database's only connection is never closed by `idle_timeout` or `max_age`. Busy raw
+connections are never touched.
+
+## Development
+
+```bash
+$ mise install                # Ruby, plus the PostgreSQL client and sqlite3 CLI
+$ docker compose up -d --wait # PostgreSQL (port 5435) and MySQL (port 3307)
+$ bin/rspec                   # SQLite
+$ bin/rubocop
+```
+
+The specs run against a dummy Rails application in `spec/dummy`. The adapter is selected with `DATABASE_ADAPTER`
+(`sqlite3`, `postgresql`, `trilogy`), and the server with `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME` and
+`DATABASE_PASSWORD`:
+
+```bash
+$ DATABASE_ADAPTER=postgresql DATABASE_HOST=127.0.0.1 DATABASE_PORT=5435 \
+    DATABASE_USERNAME=async_connection_pool DATABASE_PASSWORD=async_connection_pool bin/rspec
+$ DATABASE_ADAPTER=trilogy DATABASE_HOST=127.0.0.1 DATABASE_PORT=3307 \
+    DATABASE_USERNAME=async_connection_pool DATABASE_PASSWORD=async_connection_pool bin/rspec
+```
+
+`bin/rspec spec/falcon` runs the gem under a real Falcon server, with 100 open SSE streams and bursts of requests
+sharing two raw connections. `bin/rails-adapter-tests sqlite3|postgresql` runs ActiveRecord's own test suite for an
+adapter with `raw_pool` forced on.
+
+## License
+
+The gem is available as open source under the terms of the [MIT License](https://opensource.org/licenses/MIT).
