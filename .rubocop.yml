@@ -123,6 +123,7 @@ RSpec/ExampleLength:
     - "spec/integration/fiber_server_spec.rb"
     - "spec/integration/notifications_spec.rb"
     - "spec/falcon/falcon_server_spec.rb"
+    - "spec/falcon/falcon_queries_spec.rb"
   CountAsOne:
     - array
     - hash
@@ -145,6 +146,7 @@ RSpec/MultipleExpectations:
     - "spec/integration/fiber_server_spec.rb"
     - "spec/integration/notifications_spec.rb"
     - "spec/falcon/falcon_server_spec.rb"
+    - "spec/falcon/falcon_queries_spec.rb"
 
 # Behavior specs that span the adapter and pool extensions are named for the behavior. Handler specs are named for the
 # adapter's file, not the handler's PostgreSQL or SQLite3 camel case.

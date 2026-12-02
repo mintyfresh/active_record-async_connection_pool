@@ -9,7 +9,7 @@ class DemoController < ApplicationController
   STREAM_EVENTS = 6
   STREAM_INTERVAL = 0.5
 
-  before_action :lease_connection, except: %i[slow work_unleased]
+  before_action :lease_connection, except: %i[slow work_unleased ping]
 
   # A query, an outbound HTTP call back into this server, then a different query (so the query cache cannot answer
   # it).
@@ -29,6 +29,11 @@ class DemoController < ApplicationController
   def slow
     sleep SLOW_SECONDS
     render plain: 'slow'
+  end
+
+  # No database: its latency shows whether the reactor is free while other requests' queries run.
+  def ping
+    render plain: 'pong'
   end
 
   # Queries once, then streams server-sent events without touching the database.

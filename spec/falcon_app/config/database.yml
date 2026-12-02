@@ -1,5 +1,6 @@
-# The Falcon integration app: two raw connections behind the gem's default adapter pool. The adapter comes from
-# DATABASE_ADAPTER, so CI runs the app once per adapter.
+# The Falcon integration app: two raw connections behind the gem's default adapter pool, unless MAX_RAW_CONNECTIONS
+# says otherwise (the query specs boot a wider server). The adapter comes from DATABASE_ADAPTER, so CI runs the app
+# once per adapter.
 <% adapter = ENV.fetch('DATABASE_ADAPTER', 'sqlite3') %>
 <% encoding = ENV.fetch('DATABASE_ENCODING') { { 'postgresql' => 'unicode', 'trilogy' => 'utf8mb4', 'mysql2' => 'utf8mb4' }[adapter] } %>
 default: &default
@@ -8,7 +9,7 @@ default: &default
   encoding: <%= encoding %>
 <% end %>
   raw_pool: true
-  max_raw_connections: 2
+  max_raw_connections: <%= Integer(ENV.fetch('MAX_RAW_CONNECTIONS', 2)) %>
   # Names this app's PostgreSQL connections for the specs' observer (spec/support/falcon_observers.rb).
   application_name: async_connection_pool_falcon
   timeout: 5000

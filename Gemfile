@@ -25,5 +25,6 @@ gem 'tapioca', require: false
 group :test do
   gem 'async-http'
   gem 'falcon'
+  gem 'graphql'
   gem 'trilogy'
 end

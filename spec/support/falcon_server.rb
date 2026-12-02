@@ -14,11 +14,18 @@ class FalconServer
   STOP_TIMEOUT = 10
 
   attr_reader :port
+  attr_reader :log_path
+
+  # env: extra environment for the app (e.g. MAX_RAW_CONNECTIONS); log_path: where the server's output goes.
+  def initialize(env: {}, log_path: LOG_PATH)
+    @env = env
+    @log_path = log_path
+  end
 
   def start
     @port = free_port
-    FileUtils.mkdir_p(File.dirname(LOG_PATH))
-    @pid = Process.spawn(environment, *command, chdir: APP_ROOT, in: File::NULL, %i[out err] => [LOG_PATH, 'w'],
+    FileUtils.mkdir_p(File.dirname(log_path))
+    @pid = Process.spawn(environment, *command, chdir: APP_ROOT, in: File::NULL, %i[out err] => [log_path, 'w'],
                                                 pgroup: true)
     wait_until_ready
     self
@@ -47,9 +54,9 @@ class FalconServer
   end
 
   def log_tail(lines = 60)
-    return '' unless File.exist?(LOG_PATH)
+    return '' unless File.exist?(log_path)
 
-    File.readlines(LOG_PATH).last(lines).join
+    File.readlines(log_path).last(lines).join
   end
 
 private
@@ -59,7 +66,8 @@ private
   end
 
   def environment
-    { 'RAILS_ENV' => 'test', 'BUNDLE_GEMFILE' => File.expand_path('../../Gemfile', __dir__), 'FALCON_URL' => url }
+    { 'RAILS_ENV' => 'test', 'BUNDLE_GEMFILE' => File.expand_path('../../Gemfile', __dir__), 'FALCON_URL' => url,
+      **@env, }
   end
 
   def wait_until_ready
