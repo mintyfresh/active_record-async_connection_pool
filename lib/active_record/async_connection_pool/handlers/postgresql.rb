@@ -42,10 +42,14 @@ module ActiveRecord
 
         class << self
           # Appends a notice to the warnings of the adapter attached to the raw connection, as the receiver
-          # ActiveRecord installs does for the adapter that configured it.
+          # ActiveRecord installs does for the adapter that configured it. ActiveRecord installs its receiver only
+          # while `db_warnings_action` is set, and relies on reconnecting to install it once it is; a raw connection
+          # outlives the adapter's reconnects, so the action is checked here instead. Unset, the notice goes to
+          # stderr, as libpq's default receiver prints it.
           #
           #: (untyped adapter, untyped result) -> void
           def route_notice(adapter, result) # :nodoc:
+            return $stderr.write(result.error_message) unless ActiveRecord.db_warnings_action # rubocop:disable Rails/Output
             return unless adapter
 
             warning = ActiveRecord::SQLWarning.new(
@@ -226,7 +230,7 @@ module ActiveRecord
           state[:mapped_default_timezone] = configuration[:mapped_default_timezone]
           state[:timestamp_decoder] = configuration[:timestamp_decoder]
           state[:type_map_for_results] = configuration[:type_map_for_results]
-          route_notices(entry) unless ActiveRecord.db_warnings_action.nil?
+          route_notices(entry)
         end
 
         #: (RawEntry entry) -> void

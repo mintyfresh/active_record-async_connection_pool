@@ -180,6 +180,18 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         expect(reported.last.sql).to eq(warn_sql('from b'))
         expect(pending_warnings(a)).to be_empty
       end
+
+      # Disconnecting an adapter no longer reconfigures the raw connections other adapters left idle.
+      it 'reports warnings on a raw connection configured while they were ignored', :aggregate_failures do
+        action = ActiveRecord.db_warnings_action
+        ActiveRecord.db_warnings_action = :ignore
+        expect { a.execute(warn_sql('ignored')) }.to output(/WARNING:  ignored/).to_stderr
+        expect(pending_warnings(a)).to be_empty
+
+        ActiveRecord.db_warnings_action = action
+        a.execute(warn_sql('reported'))
+        expect(reported.map(&:message)).to eq(['reported'])
+      end
     end
 
     describe 'session setters' do
