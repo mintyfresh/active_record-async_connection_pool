@@ -331,6 +331,33 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::AdapterExtension do
     expect(pool.size).to eq(1024)
   end
 
+  describe 'the adapter pool size warning' do
+    let(:log) { StringIO.new }
+
+    before(:each) { allow(ActiveRecord::Base).to receive(:logger).and_return(ActiveSupport::Logger.new(log)) }
+
+    context 'with max_connections no larger than max_raw_connections' do
+      let(:raw_pool_config) { super().merge(max_raw_connections: 5, max_connections: 5) }
+
+      it 'is logged at boot, once' do
+        pool.with_connection { |conn| conn.execute('SELECT 1') }
+
+        expect(log.string.scan('has an adapter pool of 5').size).to eq(1)
+        expect(log.string).to include('max_raw_connections (5)')
+      end
+    end
+
+    context 'with a large adapter pool' do
+      let(:raw_pool_config) { super().merge(max_raw_connections: 5, max_connections: 50) }
+
+      it 'is not logged' do
+        pool
+
+        expect(log.string).to be_empty
+      end
+    end
+  end
+
   context 'with two raw connections' do
     let(:raw_pool_config) { super().merge(max_raw_connections: 2) }
 

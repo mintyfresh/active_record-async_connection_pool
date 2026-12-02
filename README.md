@@ -54,6 +54,11 @@ config.active_support.isolation_level = :fiber
 
 Without `raw_pool: true` a database behaves exactly as stock ActiveRecord.
 
+Rails' generated `database.yml` sets `max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>` under `default:`,
+which every environment inherits. That caps the adapter pool at 5, so the sixth fiber waits on ActiveRecord's queue
+even when raw connections are free. Remove `max_connections` (and `pool`) from databases with `raw_pool: true`, or set
+it well above `max_raw_connections`. A warning is logged at boot when the adapter pool is no larger than the raw pool.
+
 ### Configuration
 
 These keys go in the database's `database.yml` entry:

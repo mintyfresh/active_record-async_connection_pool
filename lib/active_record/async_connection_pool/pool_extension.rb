@@ -23,6 +23,7 @@ module ActiveRecord
         @max_connections = options.adapter_pool_size || @max_connections
         @async_raw_pool = RawPool.new(handler:, size: handler.max_raw_connections(options.max_raw_connections),
                                       checkout_timeout: @checkout_timeout)
+        async_warn_small_adapter_pool
       end
 
       #: () -> RawPool?
@@ -145,6 +146,23 @@ module ActiveRecord
       end
 
     private
+
+      # An adapter pool no larger than the raw pool caps fibers at its size, so the extra ones wait on ActiveRecord's
+      # queue rather than share raw connections. Rails' generated database.yml sets `max_connections` to
+      # RAILS_MAX_THREADS (5) under `default:`, which `raw_pool: true` alone does not change.
+      #
+      #: () -> void
+      def async_warn_small_adapter_pool
+        raw_size = @async_raw_pool&.size
+        return unless raw_size && @max_connections && @max_connections <= raw_size
+
+        ActiveRecord::Base.logger&.warn(
+          "active_record-async_connection_pool: #{db_config.env_name}/#{db_config.name} has an adapter pool of " \
+          "#{@max_connections} (max_connections), no larger than max_raw_connections (#{raw_size}), so at most " \
+          "#{@max_connections} fibers can hold a connection at once. Remove max_connections (or pool) from its " \
+          'database.yml entry, or set it well above max_raw_connections.'
+        )
+      end
 
       # Attaches scratch adapters until enough raw connections are open, then detaches them all, which leaves the raw
       # connections idle. An attach takes an idle raw connection before it builds one, so the idle ones are held
