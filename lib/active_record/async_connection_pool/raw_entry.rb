@@ -48,6 +48,13 @@ module ActiveRecord
       def taint!
         @tainted = true
       end
+
+      # For a handler that reset the connection to a known state.
+      #
+      #: () -> void
+      def clear_taint!
+        @tainted = false
+      end
     end
   end
 end

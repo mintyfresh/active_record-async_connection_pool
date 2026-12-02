@@ -20,6 +20,9 @@ module ActiveRecord
       #: Numeric
       attr_reader :checkout_timeout
 
+      #: untyped
+      attr_reader :handler
+
       #: (handler: untyped, size: Integer, checkout_timeout: Numeric) -> void
       def initialize(handler:, size:, checkout_timeout:)
         @handler = handler
@@ -114,10 +117,32 @@ module ActiveRecord
         end
       end
 
-      #: () -> { size: Integer, busy: Integer, idle: Integer, waiting: Integer, pinned: Integer }
+      # Closes every idle entry. Busy entries are closed by the adapters holding them.
+      #
+      #: () -> void
+      def disconnect!
+        expired = @mutex.synchronize do
+          taken = @idle
+          @idle = []
+          @reserved += taken.size
+          taken
+        end
+        expired.each { |entry| close_and_release(entry, quiet: true) }
+      end
+
+      # `size` is the limit and `connections` the number open, as in ActiveRecord's `ConnectionPool#stat`.
+      #
+      #: () -> { size: Integer, connections: Integer, busy: Integer, idle: Integer, waiting: Integer, pinned: Integer }
       def stat
         @mutex.synchronize do
-          { size:, busy: @busy.size, idle: @idle.size, waiting: @waiters.size, pinned: @busy.count(&:pinned) }
+          {
+            size:,
+            connections: @busy.size + @idle.size,
+            busy: @busy.size,
+            idle: @idle.size,
+            waiting: @waiters.size,
+            pinned: @busy.count(&:pinned),
+          }
         end
       end
 

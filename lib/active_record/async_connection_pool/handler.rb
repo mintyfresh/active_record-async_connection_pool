@@ -1,0 +1,120 @@
+# typed: true
+# frozen_string_literal: true
+
+module ActiveRecord
+  module AsyncConnectionPool
+    # What differs between database drivers: health checks, cleanliness, reset, closing and per-session state.
+    # Subclasses register themselves for an adapter class; the core supplies attach, detach, pinning and the pool.
+    class Handler
+      Registration = Struct.new(:adapter_class_name, :handler_class, :excludes)
+
+      @registrations = {} #: Hash[String, Registration]
+
+      class << self
+        # Registered handlers by adapter class name.
+        #
+        #: () -> Hash[String, Registration]
+        attr_reader :registrations # :nodoc:
+
+        # Registers the handler for the named adapter class and its subclasses, except those in `excludes` (classes
+        # or class names). The adapter extension is prepended when the adapter class loads.
+        #
+        #: (String adapter_class_name, Class handler_class, load_hook: Symbol, ?excludes: Array[Class | String]) -> void
+        def register(adapter_class_name, handler_class, load_hook:, excludes: [])
+          registrations[adapter_class_name] = Registration.new(adapter_class_name, handler_class, excludes)
+          ActiveSupport.on_load(load_hook) { prepend AdapterExtension }
+        end
+
+        # The handler class of the nearest registered ancestor of the adapter class.
+        #
+        #: (Class adapter_class) -> Class
+        def for(adapter_class)
+          registration, = registrations.values.filter_map do |reg|
+            registered = reg.adapter_class_name.safe_constantize
+            [reg, adapter_class.ancestors.index(registered)] if registered.is_a?(Class) && adapter_class <= registered
+          end.min_by(&:last)
+
+          unless registration
+            raise UnsupportedAdapterError, "#{adapter_class.name} does not support raw_pool: no handler is registered"
+          end
+          if excluded?(adapter_class, registration.excludes)
+            raise UnsupportedAdapterError,
+                  "#{adapter_class.name} does not support raw_pool: #{registration.handler_class.name} excludes it"
+          end
+
+          registration.handler_class
+        end
+
+      private
+
+        #: (Class adapter_class, Array[Class | String] excludes) -> bool
+        def excluded?(adapter_class, excludes)
+          excludes.any? do |excluded|
+            excluded = excluded.safe_constantize if excluded.is_a?(String)
+            excluded.is_a?(Class) && adapter_class <= excluded
+          end
+        end
+      end
+
+      #: ActiveRecord::DatabaseConfigurations::DatabaseConfig
+      attr_reader :db_config
+
+      #: DatabaseOptions
+      attr_reader :options
+
+      #: (ActiveRecord::DatabaseConfigurations::DatabaseConfig db_config, DatabaseOptions options) -> void
+      def initialize(db_config, options)
+        @db_config = db_config
+        @options = options
+      end
+
+      # The raw pool's size, given the size the database config asked for.
+      #
+      #: (Integer requested) -> Integer
+      def max_raw_connections(requested)
+        requested
+      end
+
+      # Called after the adapter attaches the entry, before it runs anything on it.
+      #
+      #: (untyped adapter, RawEntry entry) -> void
+      def adopt(adapter, entry); end
+
+      # Called while the adapter is still attached, before the entry goes back to the pool or is closed.
+      #
+      #: (untyped adapter, RawEntry entry) -> void
+      def release(adapter, entry); end
+
+      # Whether the entry can be reused by another adapter as it is.
+      #
+      #: (RawEntry _entry) -> bool
+      def clean?(_entry)
+        true
+      end
+
+      # Brings the entry back to a known state through the still-attached adapter. False means it must be closed.
+      #
+      #: (untyped _adapter, RawEntry _entry) -> bool
+      def reset(_adapter, _entry) # rubocop:disable Naming/PredicateMethod
+        false
+      end
+
+      #: (untyped _raw) -> void
+      def close(_raw)
+        raise NotImplementedError, "#{self.class.name}#close"
+      end
+
+      #: (untyped _raw) -> bool
+      def healthy?(_raw)
+        raise NotImplementedError, "#{self.class.name}#healthy?"
+      end
+
+      # Whether the statement leaves state in the database session that later statements may depend on.
+      #
+      #: (String _sql) -> bool
+      def session_state_statement?(_sql)
+        false
+      end
+    end
+  end
+end

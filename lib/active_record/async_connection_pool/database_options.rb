@@ -18,12 +18,13 @@ module ActiveRecord
         raise ArgumentError, "session_state must be one of #{SESSION_STATES.join(', ')} (got #{value.inspect})"
       end
 
+      # Validates the session state only when enabled, so a pool without `raw_pool` never raises.
+      #
       #: (ActiveRecord::DatabaseConfigurations::DatabaseConfig db_config) -> void
       def initialize(db_config)
         @config = db_config.configuration_hash
-        @session_state = self.class.validate_session_state!(@config.fetch(:session_state) do
-          AsyncConnectionPool.session_state
-        end)
+        state = @config.fetch(:session_state) { AsyncConnectionPool.session_state }
+        @session_state = enabled? ? self.class.validate_session_state!(state) : AsyncConnectionPool.session_state
       end
 
       #: () -> bool

@@ -7,6 +7,10 @@ require 'active_record/async_connection_pool/errors'
 require 'active_record/async_connection_pool/database_options'
 require 'active_record/async_connection_pool/raw_entry'
 require 'active_record/async_connection_pool/raw_pool'
+require 'active_record/async_connection_pool/handler'
+require 'active_record/async_connection_pool/adapter_extension'
+require 'active_record/async_connection_pool/pool_extension'
+require 'active_record/async_connection_pool/handlers/sqlite3'
 
 module ActiveRecord
   # Lets fibers share a small pool of physical database connections, attaching one to a fiber only while it runs
@@ -35,4 +39,8 @@ module ActiveRecord
     @session_state = :pin
     @reset_on_checkin = false
   end
+end
+
+ActiveSupport.on_load(:active_record) do
+  ActiveRecord::ConnectionAdapters::ConnectionPool.prepend(ActiveRecord::AsyncConnectionPool::PoolExtension)
 end

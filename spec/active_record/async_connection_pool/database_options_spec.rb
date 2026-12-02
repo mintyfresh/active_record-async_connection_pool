@@ -20,6 +20,12 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::DatabaseOptions do
       expect(options).not_to be_enabled
       expect(options.adapter_pool_size).to be_nil
     end
+
+    context 'with an invalid session_state' do
+      let(:config) { { session_state: 'bogus' } }
+
+      it { expect { options }.not_to raise_error }
+    end
   end
 
   context 'with raw_pool: true' do

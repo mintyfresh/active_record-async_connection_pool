@@ -126,7 +126,10 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
   it 'build failure hands the slot to a waiter' do
     first = checkout
     checkout
-    failing = Thread.new { pool.checkout(2) { raise 'boom' } }
+    failing = Thread.new do
+      Thread.current.report_on_exception = false
+      pool.checkout(2) { raise 'boom' }
+    end
     wait_for_waiting(1)
     second = Thread.new { checkout(2) }
     wait_for_waiting(2)
@@ -220,17 +223,36 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::RawPool do
   end
 
   it 'reports stat counts' do
-    expect(pool.stat).to eq(size: 2, busy: 0, idle: 0, waiting: 0, pinned: 0)
+    expect(pool.stat).to eq(size: 2, connections: 0, busy: 0, idle: 0, waiting: 0, pinned: 0)
     first = checkout
     second = checkout
     second.pinned = true
-    expect(pool.stat).to eq(size: 2, busy: 2, idle: 0, waiting: 0, pinned: 1)
+    expect(pool.stat).to eq(size: 2, connections: 2, busy: 2, idle: 0, waiting: 0, pinned: 1)
     thread = Thread.new { checkout(2) }
     wait_for_waiting(1)
     pool.checkin(first)
     thread.join
     pool.checkin(second)
-    expect(pool.stat).to eq(size: 2, busy: 1, idle: 1, waiting: 0, pinned: 0)
+    expect(pool.stat).to eq(size: 2, connections: 2, busy: 1, idle: 1, waiting: 0, pinned: 0)
+  end
+
+  it 'closes idle entries on disconnect! and leaves busy ones' do
+    busy = checkout
+    idle = checkout
+    pool.checkin(idle)
+    pool.disconnect!
+    expect(handler.closed).to eq([idle.raw])
+    expect(pool.stat).to include(connections: 1, busy: 1, idle: 0)
+    expect(busy).not_to be_nil
+  end
+
+  it 'keeps an entry whose taint was cleared' do
+    entry = checkout
+    entry.taint!
+    entry.clear_taint!
+    pool.checkin(entry)
+    expect(handler.closed).to be_empty
+    expect(pool.stat[:idle]).to eq(1)
   end
 
   it 'never calls handler.close on discard!' do

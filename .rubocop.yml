@@ -112,6 +112,8 @@ RSpec/ExpectChange:
 RSpec/ExampleLength:
   Exclude:
     - "spec/active_record/async_connection_pool/raw_pool_spec.rb"
+    - "spec/active_record/async_connection_pool/attach_detach_spec.rb"
+    - "spec/active_record/async_connection_pool/fork_spec.rb"
   CountAsOne:
     - array
     - hash
@@ -124,6 +126,14 @@ RSpec/HookArgument:
 RSpec/MultipleExpectations:
   Exclude:
     - "spec/active_record/async_connection_pool/raw_pool_spec.rb"
+    - "spec/active_record/async_connection_pool/attach_detach_spec.rb"
+    - "spec/active_record/async_connection_pool/fork_spec.rb"
+
+# Behavior specs that span the adapter and pool extensions are named for the behavior.
+RSpec/SpecFilePathFormat:
+  Exclude:
+    - "spec/active_record/async_connection_pool/attach_detach_spec.rb"
+    - "spec/active_record/async_connection_pool/fork_spec.rb"
 
 RSpec/NestedGroups:
   Max: 5
