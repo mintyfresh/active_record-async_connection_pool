@@ -80,4 +80,49 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::DatabaseOptions do
       end
     end
   end
+
+  context 'from a database URL, whose options are strings' do
+    let(:url)       { 'sqlite3:db/test.sqlite3' }
+    let(:db_config) { ActiveRecord::DatabaseConfigurations::UrlConfig.new('test', 'primary', url, {}) }
+
+    context 'with raw_pool=false' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=false' }
+
+      it { expect(options).not_to be_enabled }
+    end
+
+    context 'with raw_pool=0' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=0' }
+
+      it { expect(options).not_to be_enabled }
+    end
+
+    context 'with raw_pool=true, reset_on_checkin=false and max_raw_connections=7' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=true&reset_on_checkin=false&max_raw_connections=7' }
+
+      it 'casts them', :aggregate_failures do
+        expect(options).to be_enabled
+        expect(options).not_to be_reset_on_checkin
+        expect(options.max_raw_connections).to eq(7)
+      end
+    end
+
+    context 'with reset_on_checkin=true' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=true&reset_on_checkin=true' }
+
+      it { expect(options).to be_reset_on_checkin }
+    end
+
+    context 'with max_raw_connections=0' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=true&max_raw_connections=0' }
+
+      it { expect { options }.to raise_error(ArgumentError, /max_raw_connections/) }
+    end
+
+    context 'with max_raw_connections=lots' do
+      let(:url) { 'sqlite3:db/test.sqlite3?raw_pool=true&max_raw_connections=lots' }
+
+      it { expect { options }.to raise_error(ArgumentError, /max_raw_connections/) }
+    end
+  end
 end

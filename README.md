@@ -75,8 +75,10 @@ ActiveRecord::AsyncConnectionPool.session_state = :raise
 ActiveRecord::AsyncConnectionPool.reset_on_checkin = true
 ```
 
-A database's own key overrides them. `session_state` is validated when `raw_pool` is on, and raises `ArgumentError`
-unless it is `pin` or `raise`.
+A database's own key overrides them. When `raw_pool` is on, `session_state` and `max_raw_connections` are validated:
+`ArgumentError` unless `session_state` is `pin` or `raise` and `max_raw_connections` is a positive integer. The keys
+can also be given in a database URL (`?raw_pool=true&max_raw_connections=10`), where `false`, `0`, `off` and an empty
+value are false.
 
 A waiter for a raw connection waits up to the pool's `checkout_timeout`, then raises
 `ActiveRecord::ConnectionTimeoutError`.
