@@ -3,12 +3,15 @@
 # database (spec/support/force_raw_pool.rb), skipping the tests in spec/support/rails_suite_excludes.yml and
 # adapting the test helpers that reach for an adapter's own raw connection (spec/support/rails_suite_excludes.rb).
 #
-#   bin/rails-adapter-tests sqlite3|postgresql [--baseline]
+#   bin/rails-adapter-tests sqlite3|postgresql|trilogy [--baseline]
 #
 # --baseline runs the same suite without the gem, to tell environment failures from the gem's. Rails is cloned
 # at the installed activerecord version into tmp/rails. TEST=test/cases/foo_test.rb and TESTOPTS pass through to
 # ActiveRecord's rake task. PostgreSQL defaults to the docker-compose server (127.0.0.1:5435); set PGHOST, PGPORT,
 # PGUSER and PGPASSWORD to use another (the `postgres` role is then only created with RAILS_SUITE_CREATE_PG_ROLE=1).
+# Trilogy defaults to the docker-compose MySQL server (127.0.0.1:3307); set MYSQL_HOST, MYSQL_PORT and
+# MYSQL_ROOT_PASSWORD to use another (its `rails` user and test databases are then only created with
+# RAILS_SUITE_CREATE_MYSQL_USER=1).
 #
 # From a fresh checkout: `mise install` (Ruby, plus the PostgreSQL client and sqlite3 CLI from .mise.toml that the
 # structure dump tests run) and `docker compose up -d --wait`.
@@ -16,8 +19,8 @@ set -euo pipefail
 
 adapter="${1:-}"
 case "$adapter" in
-  sqlite3|postgresql) ;;
-  *) echo "usage: $0 sqlite3|postgresql [--baseline]" >&2; exit 64 ;;
+  sqlite3|postgresql|trilogy) ;;
+  *) echo "usage: $0 sqlite3|postgresql|trilogy [--baseline]" >&2; exit 64 ;;
 esac
 baseline="${2:-}"
 
@@ -56,6 +59,29 @@ if [ "$adapter" = postgresql ]; then
       echo "Not creating the postgres role on $PGHOST:$PGPORT (set RAILS_SUITE_CREATE_PG_ROLE=1 to allow it);" \
         "ForeignTableTest will fail without it." >&2
     fi
+  fi
+fi
+
+if [ "$adapter" = trilogy ]; then
+  export MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}" MYSQL_PORT="${MYSQL_PORT:-3307}"
+  # The suite connects as the passwordless `rails` user of test/config.example.yml. ActiveRecord's db:mysql:build
+  # needs a passwordless root and the mysql CLI, so the user and databases are made here, through trilogy as root,
+  # only on this gem's docker server or where RAILS_SUITE_CREATE_MYSQL_USER=1 allows it.
+  if { [ "$MYSQL_HOST" = 127.0.0.1 ] && [ "$MYSQL_PORT" = 3307 ]; } || [ "${RAILS_SUITE_CREATE_MYSQL_USER:-}" = 1 ]; then
+    MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-async_connection_pool}" bundle exec ruby -rtrilogy -e '
+      client = Trilogy.new(host: ENV["MYSQL_HOST"], port: Integer(ENV["MYSQL_PORT"]), username: "root",
+                           password: ENV["MYSQL_ROOT_PASSWORD"])
+      client.query("CREATE USER IF NOT EXISTS '"'rails'@'%'"'")
+      %w[activerecord_unittest activerecord_unittest2].each do |database|
+        client.query("CREATE DATABASE IF NOT EXISTS #{database} DEFAULT CHARACTER SET utf8mb4")
+      end
+      %w[activerecord_unittest activerecord_unittest2 inexistent_activerecord_unittest].each do |database|
+        client.query("GRANT ALL PRIVILEGES ON #{database}.* TO '"'rails'@'%'"'")
+      end
+    '
+  else
+    echo "Not creating the rails user and test databases on $MYSQL_HOST:$MYSQL_PORT" \
+      "(set RAILS_SUITE_CREATE_MYSQL_USER=1 to allow it)." >&2
   fi
 fi
 

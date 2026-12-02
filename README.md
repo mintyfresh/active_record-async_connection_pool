@@ -315,8 +315,8 @@ $ DATABASE_ADAPTER=trilogy DATABASE=async_connection_pool_test DATABASE_HOST=127
 ```
 
 `bin/rspec spec/falcon` runs the gem under a real Falcon server, with 100 open SSE streams and bursts of requests
-sharing two raw connections. `bin/rails-adapter-tests sqlite3|postgresql` runs ActiveRecord's own test suite for an
-adapter with `raw_pool` forced on.
+sharing two raw connections. `bin/rails-adapter-tests sqlite3|postgresql|trilogy` runs ActiveRecord's own test
+suite for an adapter with `raw_pool` forced on (`trilogy` against the MySQL server above).
 
 ## License
 

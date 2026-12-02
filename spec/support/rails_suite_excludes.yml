@@ -1,5 +1,6 @@
 # ActiveRecord tests that bin/rails-adapter-tests skips, as they assert stock internals the gem changes by design.
 # Each entry: `test` is "TestClass#test_method", `reason` says what the test asserts that the gem changes.
+# `adapter`, if given, limits the entry to that adapter's run, for a test that runs (and passes) on the others.
 - test: ActiveRecord::AdapterConnectionTest#test_reconnect_after_a_disconnect
   reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design). Its only other assertion, active? after reconnect!, holds
 - test: ActiveRecord::AdapterConnectionTest#test_disconnect_and_recover_on_#configure_connection_failure
@@ -72,3 +73,12 @@
   reason: reads @raw_connection on a checked-in adapter and expects pool.keep_alive to find it broken there; the raw connection goes back to the raw pool at checkin, which runs keepalive on it (by design)
 - test: ActiveRecord::ConnectionAdapters::PostgreSQLAdapterTest#test_logs_warnings_when_behavior_log
   reason: 'mocks the logger to expect only the SQL warning, but runs a DO block, which the gem treats as session state (by design): under the default :pin policy it also logs the pin warning to that logger. The SQL warning itself is still routed (postgresql_spec covers notice routing)'
+- test: ActiveRecord::AdapterConnectionTest#test_dirty_transaction_cannot_be_restored_after_remote_disconnection
+  adapter: trilogy
+  reason: 'asserts active? is false after the server closed the connection mid-transaction; trilogy reports the socket closed, so the raw connection is dropped and the adapter, detached, counts as active? (by design). Verified with only that assertion disabled: ConnectionFailed is raised once, the block is not retried and the deletes are rolled back'
+- test: ConnectionTest#test_active_after_disconnect
+  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+- test: TrilogyAdapterTest#test_#disconnect_makes_adapter_inactive_with_connection
+  reason: asserts active? is false after disconnect!; a detached adapter counts as active? (by design)
+- test: TrilogyAdapterTest#test_#discard_makes_adapter_inactive_with_connection
+  reason: asserts active? is false after discard!; a detached adapter counts as active? (by design)

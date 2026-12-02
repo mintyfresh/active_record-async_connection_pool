@@ -210,6 +210,43 @@ jobs:
       - name: Rails adapter suite
         run: bin/rails-adapter-tests postgresql
 
+  rails_suite_trilogy:
+    name: Rails adapter suite (Trilogy)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: async_connection_pool
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pasync_connection_pool --silent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    # The script creates ActiveRecord's `rails` user and test databases through trilogy as root, so no MySQL client
+    # is installed.
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: 3306
+      MYSQL_ROOT_PASSWORD: async_connection_pool
+      RAILS_SUITE_CREATE_MYSQL_USER: 1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0.10'
+          bundler-cache: true
+      - name: Rails adapter suite
+        run: bin/rails-adapter-tests trilogy
+
   falcon:
     name: Falcon (${{ matrix.adapter }})
     runs-on: ubuntu-latest
