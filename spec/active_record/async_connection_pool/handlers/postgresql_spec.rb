@@ -87,6 +87,15 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SET transaction.x = 1',
       'SET local.x = 1',
       'SET constraints.x TO 1',
+      'CREATE FOREIGN TABLE pg_temp.ft (a int) SERVER s',
+      'CREATE STATISTICS pg_temp.s ON a, b FROM t',
+      "CREATE CONVERSION pg_temp.c FOR 'LATIN1' TO 'UTF8' FROM iso8859_1_to_utf8",
+      'CREATE OPERATOR FAMILY pg_temp.f USING btree',
+      'CREATE OPERATOR CLASS pg_temp.c FOR TYPE int USING btree AS OPERATOR 1 <',
+      'CREATE AGGREGATE pg_temp.a (int) (sfunc = int4pl, stype = int)',
+      "CREATE TYPE pg_temp.mood AS ENUM ('a')",
+      'CREATE DOMAIN pg_temp.d AS int',
+      'CREATE TABLE PG_TEMP.t (c int)',
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)
@@ -208,6 +217,9 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         'SELECT 1 INTO TEMP t UNION SELECT 2',
         'EXPLAIN ANALYZE CREATE TEMP TABLE t AS SELECT 1',
         'CREATE TYPE pg_temp.pair AS (a int, b int)',
+        'CREATE STATISTICS "pg_temp".s ON a, b FROM t',
+        'CREATE TABLE "PG_TEMP".t (c int)',
+        'CREATE FUNCTION f() RETURNS int LANGUAGE sql RETURN 1; CREATE OPERATOR FAMILY "pg_temp".f USING btree',
       ].each do |sql|
         it "matches #{sql.inspect}" do
           expect(handler.session_state_statement?(sql)).to be(true)
@@ -216,7 +228,6 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
 
       [
         'SELECT "PG_ADVISORY_LOCK"(1)',
-        'CREATE TABLE "PG_TEMP".t (c int)',
         'SELECT * INTO "pg_temp_settings" FROM widgets',
       ].each do |sql|
         it "does not match #{sql.inspect}" do

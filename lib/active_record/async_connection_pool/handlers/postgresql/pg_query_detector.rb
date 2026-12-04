@@ -20,8 +20,9 @@ module ActiveRecord
           ADVISORY_LOCKS = %w[
             pg_advisory_lock pg_advisory_lock_shared pg_try_advisory_lock pg_try_advisory_lock_shared
           ].freeze
-          # `pg_temp` is the session's temp schema; `pg_temp_N` names it too.
-          TEMP_SCHEMA = /\Apg_temp(?:_\d+)?\z/
+          # `pg_temp` is the session's temp schema; `pg_temp_N` names it too. Any case, so a quoted `"PG_TEMP"` (another
+          # schema) errs on the side of session state.
+          TEMP_SCHEMA = /\Apg_temp(?:_\d+)?\z/i
           # The names `SET [SESSION] TRANSACTION ...` and `SET TRANSACTION SNAPSHOT` parse to. Upper case, so they
           # never name a custom setting, which needs a dot (`"TRANSACTION.x"`, `transaction.x`).
           TRANSACTION_SETTINGS = ['TRANSACTION', 'TRANSACTION SNAPSHOT'].freeze
@@ -29,16 +30,9 @@ module ActiveRecord
           CURSOR_OPT_HOLD = 0x0020
           # Statements that always leave state: `DO` and `CALL` run server-side code, whatever it does.
           ALWAYS = %i[listen_stmt prepare_stmt load_stmt do_stmt call_stmt].freeze
-          # Creating statements whose object is named by a list (`schema.name`), and the field holding it.
-          NAMED = {
-            create_function_stmt: :funcname,
-            define_stmt: :defnames,
-            create_enum_stmt: :type_name,
-            create_range_stmt: :type_name,
-            create_domain_stmt: :domainname,
-          }.freeze
-          # Creating statements whose object is a relation, and the field holding it.
-          RELATIONS = { view_stmt: :view, create_seq_stmt: :sequence, composite_type_stmt: :typevar }.freeze
+          # Creating statements besides the `create_*_stmt` ones: aggregates, operators, base types and collations;
+          # composite types; views.
+          CREATING = %i[define_stmt composite_type_stmt view_stmt].freeze
 
           # Thread-safe, size-bounded map from SQL to its result, dropping the least recently used entry.
           class Cache
@@ -165,13 +159,27 @@ module ActiveRecord
               end
             end
 
-            # Whether a creating statement's object goes in the temp schema.
+            # Whether a creating statement (any `create_*_stmt`, so new kinds are covered) makes its object in the temp
+            # schema.
             #
             #: (Symbol type, untyped stmt) -> bool
             def created_temp?(type, stmt)
-              if (field = NAMED[type]) then temp_name?(stmt[field.to_s])
-              elsif (field = RELATIONS[type]) then temp_relation?(stmt[field.to_s])
-              else false
+              (type.start_with?('create_') || CREATING.include?(type)) && temp_target?(stmt)
+            end
+
+            # A relation or qualified name in the statement's own fields, or in a statement it wraps (`CREATE FOREIGN
+            # TABLE`'s), names the temp schema. Queries and expressions (`Node` fields) are not looked into.
+            #
+            #: (untyped message) -> bool
+            def temp_target?(message)
+              message.class.descriptor.any? do |field|
+                value = field.type == :message && field.get(message)
+                case value
+                when PgQuery::RangeVar then temp_relation?(value)
+                when Google::Protobuf::RepeatedField then temp_name?(value)
+                when PgQuery::Node, nil, false then false
+                else temp_target?(value)
+                end
               end
             end
 
@@ -205,7 +213,8 @@ module ActiveRecord
 
             #: (untyped names) -> bool
             def temp_name?(names)
-              names.size > 1 && TEMP_SCHEMA.match?(names.first.string&.sval.to_s)
+              first = names.first
+              names.size > 1 && first.is_a?(PgQuery::Node) && TEMP_SCHEMA.match?(first.string&.sval.to_s)
             end
 
             # A call anywhere in the tree to a session advisory lock, or to `set_config` without a literal `true`
