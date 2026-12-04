@@ -82,6 +82,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT 1; LISTEN c',
       'SELECT count(*) FILTER (WHERE pg_try_advisory_lock(id)) FROM t',
       'SELECT (SELECT pg_advisory_lock_shared(1))',
+      'SET "TRANSACTION.x" = 1',
+      'RESET "TRANSACTION.x"',
+      'SET transaction.x = 1',
+      'SET local.x = 1',
+      'SET constraints.x TO 1',
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)

@@ -22,6 +22,9 @@ module ActiveRecord
           ].freeze
           # `pg_temp` is the session's temp schema; `pg_temp_N` names it too.
           TEMP_SCHEMA = /\Apg_temp(?:_\d+)?\z/
+          # The names `SET [SESSION] TRANSACTION ...` and `SET TRANSACTION SNAPSHOT` parse to. Upper case, so they
+          # never name a custom setting, which needs a dot (`"TRANSACTION.x"`, `transaction.x`).
+          TRANSACTION_SETTINGS = ['TRANSACTION', 'TRANSACTION SNAPSHOT'].freeze
           # `CURSOR_OPT_HOLD` in PostgreSQL's parsenodes.h.
           CURSOR_OPT_HOLD = 0x0020
           # Statements that always leave state: `DO` and `CALL` run server-side code, whatever it does.
@@ -178,7 +181,7 @@ module ActiveRecord
             #
             #: (untyped stmt) -> bool
             def variable_set?(stmt)
-              !stmt.is_local && !stmt.name.start_with?('TRANSACTION')
+              !stmt.is_local && TRANSACTION_SETTINGS.exclude?(stmt.name)
             end
 
             # `INTO` sits on the leftmost `SELECT` of a set operation.

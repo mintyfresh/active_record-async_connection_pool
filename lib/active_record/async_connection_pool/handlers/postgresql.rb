@@ -37,7 +37,7 @@ module ActiveRecord
           /\ALISTEN\b/,
           /\APREPARE\s+(?!TRANSACTION\b)/,
           /\ALOAD\b/,
-          /\ASET\s+(?!LOCAL\b|TRANSACTION\b|CONSTRAINTS\b)/,
+          /\ASET\s+(?!(?:LOCAL|TRANSACTION|CONSTRAINTS)\b(?!\s*\.))/,
           /\A(?:DO|CALL)\b/,
           /\ACREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s(?!.*\bON\s+COMMIT\s+DROP\b)/m,
           /\ACREATE\s+(?:\w+\s+)*?pg_temp\s*\.(?!.*\bON\s+COMMIT\s+DROP\b)/m,
