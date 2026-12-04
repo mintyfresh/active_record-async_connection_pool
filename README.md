@@ -231,6 +231,9 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
 - Detection reads SQL text only, with either PostgreSQL detector. Functions, triggers, stored procedures and dynamic
   SQL can change session state invisibly (`SELECT my_function()` that runs a `SET`). Wrap such calls in `pin { }`, or
   set `reset_on_checkin: true`. PostgreSQL's `DO` and `CALL` and MySQL's `CALL` are always treated as changing state.
+- PostgreSQL SQL is only inspected, by either detector, when it contains one of the words the detected forms need
+  (`set`, `listen`, `temp`, `advisory`, ...). A name spelled without them, such as the Unicode-escaped identifier in
+  `SELECT U&"pg_\0061dvisory_lock"(1)`, is not detected.
 - Private in-memory SQLite databases (`:memory:`, `mode=memory` without `cache=shared`) have a single raw connection,
   shared by every fiber. Closing it would delete the database, so a tainted one is kept, and a warning is logged once
   that session state carries over.
