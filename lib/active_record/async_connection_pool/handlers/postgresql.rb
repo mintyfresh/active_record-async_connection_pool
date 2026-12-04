@@ -69,6 +69,28 @@ module ActiveRecord
             )
             adapter.instance_variable_get(:@notice_receiver_sql_warnings) << warning
           end
+
+          # The detector `postgresql_detector` resolves to: `:pg_query` or `:lexer`. Raises
+          # `DetectorUnavailableError` for `:pg_query` when the pg_query gem can't be loaded.
+          #
+          #: () -> Symbol
+          def detector
+            case AsyncConnectionPool.postgresql_detector
+            when :lexer then :lexer
+            when :pg_query
+              PgQueryDetector.load!
+              :pg_query
+            else PgQueryDetector.available? ? :pg_query : :lexer
+            end
+          end
+        end
+
+        # Resolves the detector, so a missing pg_query is found when the pool is set up rather than on a query.
+        #
+        #: (ActiveRecord::DatabaseConfigurations::DatabaseConfig db_config, DatabaseOptions options) -> void
+        def initialize(db_config, options)
+          super
+          self.class.detector
         end
 
         #: () -> Symbol
@@ -81,9 +103,13 @@ module ActiveRecord
           SESSION_STATE_CODE_PATTERNS
         end
 
+        # The keyword prefilter applies to both detectors: every form either one detects needs one of its words.
+        #
         #: (String sql) -> bool
         def session_state_statement?(sql)
-          sql.match?(HINT) && super
+          return false unless sql.match?(HINT)
+
+          self.class.detector == :pg_query ? PgQueryDetector.session_state?(sql) : super
         end
 
         # Hands the raw connection's session state to the adapter, then brings the session's settings in line with
@@ -312,3 +338,4 @@ module ActiveRecord
 end
 
 require 'active_record/async_connection_pool/handlers/postgresql/adapter_methods'
+require 'active_record/async_connection_pool/handlers/postgresql/pg_query_detector'

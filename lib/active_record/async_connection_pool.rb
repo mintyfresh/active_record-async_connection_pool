@@ -20,6 +20,8 @@ module ActiveRecord
   # a query. Enabled per database with `raw_pool: true` in database.yml.
   module AsyncConnectionPool
     SESSION_STATES = %i[pin raise].freeze
+    POSTGRESQL_DETECTORS = %i[auto pg_query lexer].freeze
+    POSTGRESQL_DETECTOR_ENV = 'ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR'
 
     class << self
       # What to do when a fiber changes session state (eg. advisory locks, `SET`): `:pin` keeps the connection
@@ -37,9 +39,44 @@ module ActiveRecord
       def session_state=(value)
         @session_state = DatabaseOptions.validate_session_state!(value)
       end
+
+      # How PostgreSQL statements are checked for session state: `:pg_query` parses them with the pg_query gem,
+      # `:lexer` matches them with the gem's own lexer, and `:auto` uses pg_query when it can be loaded.
+      #
+      #: () -> Symbol
+      attr_reader :postgresql_detector
+
+      # Raises `DetectorUnavailableError` for `:pg_query` when the pg_query gem can't be loaded.
+      #
+      #: (Symbol | String) -> void
+      def postgresql_detector=(value)
+        detector = validate_postgresql_detector!(value)
+        Handlers::PostgreSQL::PgQueryDetector.load! if detector == :pg_query
+        @postgresql_detector = detector
+      end
+
+      # The detector `ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR` names, or `:auto` when it is unset or empty.
+      #
+      #: (?untyped env) -> Symbol
+      def default_postgresql_detector(env = ENV)
+        value = env[POSTGRESQL_DETECTOR_ENV].to_s
+        value.empty? ? :auto : validate_postgresql_detector!(value)
+      end
+
+    private
+
+      #: (untyped value) -> Symbol
+      def validate_postgresql_detector!(value)
+        detector = value.to_s.to_sym
+        return detector if POSTGRESQL_DETECTORS.include?(detector)
+
+        raise ArgumentError,
+              "postgresql_detector must be one of #{POSTGRESQL_DETECTORS.join(', ')} (got #{value.inspect})"
+      end
     end
 
     @session_state = :pin
+    @postgresql_detector = default_postgresql_detector
     @reset_on_checkin = false
   end
 end

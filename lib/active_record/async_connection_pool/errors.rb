@@ -10,5 +10,8 @@ module ActiveRecord
 
     # Raised when a fiber changes session state while `session_state` is `:raise`.
     class UnpinnedSessionStateError < Error; end
+
+    # Raised when `postgresql_detector` is `:pg_query` but the pg_query gem can't be loaded.
+    class DetectorUnavailableError < Error; end
   end
 end

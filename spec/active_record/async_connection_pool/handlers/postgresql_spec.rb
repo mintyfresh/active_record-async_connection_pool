@@ -22,16 +22,8 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
     end
   end
 
-  describe '#session_state_statement?' do
-    let(:handler) do
-      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'primary', { adapter: 'postgresql' })
-      described_class.new(db_config, ActiveRecord::AsyncConnectionPool::DatabaseOptions.new(db_config))
-    end
-
-    it 'reads SQL as PostgreSQL does' do
-      expect(handler.sql_dialect).to eq(:postgresql)
-    end
-
+  # The contract every PostgreSQL detector is held to.
+  shared_examples 'a PostgreSQL session state detector' do
     [
       'SET x.y = 1',
       'SET SESSION x.y = 1',
@@ -76,6 +68,20 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT * INTO pg_temp.t FROM widgets',
       'SELECT * INTO TABLE pg_temp.t FROM widgets',
       'WITH w AS (SELECT 1) SELECT * INTO pg_temp.t FROM w',
+      'SET SESSION AUTHORIZATION DEFAULT',
+      'SET ROLE r',
+      'SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+      'RESET SESSION AUTHORIZATION',
+      'CREATE TEMP SEQUENCE s',
+      'CREATE TEMP TABLE t AS SELECT 1',
+      'CREATE TEMP TABLE t (c int) ON COMMIT DELETE ROWS',
+      'SELECT 1 INTO TEMPORARY t',
+      'WITH w AS (SELECT 1) SELECT * INTO TEMP t FROM w',
+      'SELECT pg_catalog.pg_advisory_lock(1)',
+      'SELECT * FROM pg_try_advisory_lock(1)',
+      'SELECT 1; LISTEN c',
+      'SELECT count(*) FILTER (WHERE pg_try_advisory_lock(id)) FROM t',
+      'SELECT (SELECT pg_advisory_lock_shared(1))',
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)
@@ -91,7 +97,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT pg_advisory_xact_lock_shared(1)',
       'SELECT pg_advisory_unlock(1)',
       'CREATE TEMP TABLE t () ON COMMIT DROP',
-      'CREATE TEMP TABLE t (c int) ON COMMIT DROP AS SELECT 1',
+      'CREATE TEMP TABLE t (c) ON COMMIT DROP AS SELECT 1',
       "SELECT set_config('x.y', '1', true)",
       "SELECT set_config('x,y', '1', TRUE)",
       "INSERT INTO t VALUES ('call pg_advisory_lock(1)')",
@@ -120,10 +126,212 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT 1 /* PREPARE p AS SELECT 1 */',
       "SELECT 'LISTEN c'",
       "-- CALL p()\nSELECT 1",
+      'SET LOCAL ROLE r',
+      "SET TRANSACTION SNAPSHOT '00000003-0000001B-1'",
+      "SELECT pg_catalog.set_config('x.y', '1', true)",
+      'SELECT pg_advisory_unlock_all()',
+      'UNLISTEN c',
+      'UNLISTEN *',
+      'DISCARD ALL',
+      'DISCARD TEMP',
+      'DEALLOCATE p',
+      "NOTIFY c, 'SET x.y = 1'",
+      "SELECT pg_notify('c', 'LISTEN c')",
+      'SELECT 1 /* nested /* SET x.y = 1 */ still a comment */',
     ].each do |sql|
       it "does not match #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(false)
       end
+    end
+  end
+
+  describe '#session_state_statement?' do
+    let(:handler) do
+      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'primary', { adapter: 'postgresql' })
+      described_class.new(db_config, ActiveRecord::AsyncConnectionPool::DatabaseOptions.new(db_config))
+    end
+
+    around(:each) do |example|
+      saved = ActiveRecord::AsyncConnectionPool.postgresql_detector
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = detector
+      example.run
+    ensure
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = saved
+    end
+
+    context 'with the lexer' do
+      let(:detector) { :lexer }
+
+      it 'reads SQL as PostgreSQL does' do
+        expect([handler.sql_dialect, described_class.detector]).to eq(%i[postgresql lexer])
+      end
+
+      it_behaves_like 'a PostgreSQL session state detector'
+    end
+
+    context 'with pg_query' do
+      let(:detector) { :pg_query }
+      let(:cache) { described_class::PgQueryDetector.cache }
+
+      before(:each) { cache.clear }
+
+      # A statement pg_query can't parse matches, so the matrix would pass on parse errors alone.
+      around(:each) do |example|
+        next example.run if example.metadata[:parse_error]
+
+        errors = []
+        callback = -> (event) { errors << event.payload[:sql] }
+        ActiveSupport::Notifications.subscribed(callback, described_class::PgQueryDetector::PARSE_ERROR) do
+          example.run
+        end
+        raise "pg_query could not parse #{errors.inspect}" unless errors.empty?
+      end
+
+      it 'detects through pg_query' do
+        expect(described_class.detector).to eq(:pg_query)
+      end
+
+      it_behaves_like 'a PostgreSQL session state detector'
+
+      # Forms the lexer documents as limitations.
+      [
+        'SELECT "pg_advisory_lock"(1)',
+        'SELECT pg_catalog."pg_try_advisory_lock_shared"(1)',
+        'SELECT * FROM t WHERE "pg_try_advisory_lock"(t.id)',
+        'CREATE TABLE "pg_temp".t (c int)',
+        'SELECT * INTO "pg_temp".t FROM widgets',
+        'SELECT 1 INTO TEMP t UNION SELECT 2',
+        'EXPLAIN ANALYZE CREATE TEMP TABLE t AS SELECT 1',
+        'CREATE TYPE pg_temp.pair AS (a int, b int)',
+      ].each do |sql|
+        it "matches #{sql.inspect}" do
+          expect(handler.session_state_statement?(sql)).to be(true)
+        end
+      end
+
+      [
+        'SELECT "PG_ADVISORY_LOCK"(1)',
+        'CREATE TABLE "PG_TEMP".t (c int)',
+        'SELECT * INTO "pg_temp_settings" FROM widgets',
+      ].each do |sql|
+        it "does not match #{sql.inspect}" do
+          expect(handler.session_state_statement?(sql)).to be(false)
+        end
+      end
+
+      describe 'SQL pg_query cannot parse', :parse_error do
+        let(:events) { [] }
+
+        def detect(sql)
+          callback = -> (event) { events << event.payload }
+          ActiveSupport::Notifications.subscribed(callback, described_class::PgQueryDetector::PARSE_ERROR) do
+            handler.session_state_statement?(sql)
+          end
+        end
+
+        it 'is treated as session state, and instrumented once per SQL', :aggregate_failures do
+          expect([detect('SET x.y ='), detect('SET x.y ='), detect('SELECT 1 FROM settings WHERE')])
+            .to eq([true, true, true])
+          expect(events.pluck(:sql)).to eq(['SET x.y =', 'SELECT 1 FROM settings WHERE'])
+          expect(events.first[:error]).to be_a(PgQuery::ParseError)
+        end
+
+        it 'does not raise on SQL the parser refuses outright', :aggregate_failures do
+          expect(detect("SET x.y = 1\0")).to be(true)
+          expect(events.size).to eq(1)
+        end
+      end
+
+      describe 'the cache' do
+        it 'caches results per SQL' do
+          allow(PgQuery).to receive(:parse).and_call_original
+          2.times { handler.session_state_statement?('SET x.y = 1') }
+
+          expect(PgQuery).to have_received(:parse).once
+        end
+
+        it 'keeps at most its size, dropping the least recently used', :aggregate_failures do
+          small = described_class::PgQueryDetector::Cache.new(2)
+          small['a'] = true
+          small['b'] = false
+          small['a']
+          small['c'] = true
+
+          expect([small['a'], small['b'], small['c']]).to eq([true, nil, true])
+          expect(small.size).to eq(2)
+        end
+
+        it 'is bounded' do
+          (described_class::PgQueryDetector::CACHE_SIZE + 10).times { |i| handler.session_state_statement?("SET x.y = #{i}") }
+
+          expect(cache.size).to eq(described_class::PgQueryDetector::CACHE_SIZE)
+        end
+
+        it 'skips SQL without a hint word before parsing' do
+          allow(PgQuery).to receive(:parse).and_call_original
+          handler.session_state_statement?('SELECT 1')
+
+          expect(PgQuery).not_to have_received(:parse)
+        end
+      end
+    end
+  end
+
+  describe '.detector' do
+    around(:each) do |example|
+      saved = ActiveRecord::AsyncConnectionPool.postgresql_detector
+      example.run
+    ensure
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = saved
+    end
+
+    let(:pg_query_detector) { described_class::PgQueryDetector }
+
+    it 'uses pg_query under :auto when it loads' do
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = :auto
+
+      expect(described_class.detector).to eq(:pg_query)
+    end
+
+    it 'falls back to the lexer under :auto when pg_query does not load' do
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = :auto
+      allow(pg_query_detector).to receive(:available?).and_return(false)
+
+      expect(described_class.detector).to eq(:lexer)
+    end
+
+    it 'raises under :pg_query when pg_query does not load', :aggregate_failures do
+      allow(pg_query_detector).to receive(:available?).and_return(false)
+
+      expect { ActiveRecord::AsyncConnectionPool.postgresql_detector = :pg_query }
+        .to raise_error(ActiveRecord::AsyncConnectionPool::DetectorUnavailableError, /gem 'pg_query'/)
+    end
+
+    it 'raises when a PostgreSQL pool is set up under :pg_query and pg_query does not load' do
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = :pg_query
+      allow(pg_query_detector).to receive(:available?).and_return(false)
+      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'primary', { adapter: 'postgresql' })
+
+      expect { described_class.new(db_config, ActiveRecord::AsyncConnectionPool::DatabaseOptions.new(db_config)) }
+        .to raise_error(ActiveRecord::AsyncConnectionPool::DetectorUnavailableError)
+    end
+
+    it 'accepts strings and refuses unknown detectors', :aggregate_failures do
+      ActiveRecord::AsyncConnectionPool.postgresql_detector = 'lexer'
+
+      expect(ActiveRecord::AsyncConnectionPool.postgresql_detector).to eq(:lexer)
+      expect { ActiveRecord::AsyncConnectionPool.postgresql_detector = :regex }
+        .to raise_error(ArgumentError, /postgresql_detector must be one of auto, pg_query, lexer/)
+    end
+
+    it 'defaults to the environment variable, or :auto', :aggregate_failures do
+      env_var = 'ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR'
+
+      expect(ActiveRecord::AsyncConnectionPool.default_postgresql_detector({})).to eq(:auto)
+      expect(ActiveRecord::AsyncConnectionPool.default_postgresql_detector(env_var => 'lexer')).to eq(:lexer)
+      expect(ActiveRecord::AsyncConnectionPool.default_postgresql_detector(env_var => '')).to eq(:auto)
+      expect { ActiveRecord::AsyncConnectionPool.default_postgresql_detector(env_var => 'nope') }
+        .to raise_error(ArgumentError)
     end
   end
 
@@ -607,6 +815,27 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
 
         expect(advisory_locks).to eq(0)
         expect(raw_pool.stat[:connections]).to eq(1)
+      end
+
+      # The lexer documents this form as a limitation.
+      context 'when taken through a quoted function name under pg_query' do
+        around(:each) do |example|
+          saved = ActiveRecord::AsyncConnectionPool.postgresql_detector
+          ActiveRecord::AsyncConnectionPool.postgresql_detector = :pg_query
+          example.run
+        ensure
+          ActiveRecord::AsyncConnectionPool.postgresql_detector = saved
+        end
+
+        it 'pins, and the reset releases the lock when the lease ends', :aggregate_failures do
+          conn = pool.lease_connection
+          conn.execute('SELECT pg_catalog."pg_advisory_lock"(4242)')
+
+          expect(conn).to be_raw_pinned
+          expect(advisory_locks).to eq(1)
+          pool.release_connection
+          expect(advisory_locks).to eq(0)
+        end
       end
 
       context 'with session_state: :raise' do

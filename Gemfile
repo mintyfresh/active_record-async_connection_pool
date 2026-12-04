@@ -26,5 +26,6 @@ group :test do
   gem 'async-http'
   gem 'falcon'
   gem 'graphql', '~> 2.6'
+  gem 'pg_query', '~> 6.2'
   gem 'trilogy'
 end
