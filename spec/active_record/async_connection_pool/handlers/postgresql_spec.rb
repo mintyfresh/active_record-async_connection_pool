@@ -487,7 +487,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           ActiveRecord.db_warnings_action = saved || :ignore
         end
 
-        before(:each) do
+        before(:each, :procedure) do
           pool.with_connection do |conn|
             conn.execute(<<~SQL.squish)
               CREATE OR REPLACE PROCEDURE async_pool_warn_proc() LANGUAGE plpgsql
@@ -496,17 +496,18 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           end
         end
 
-        after(:each) do
+        after(:each, :procedure) do
           pool.with_connection { |conn| conn.execute('DROP PROCEDURE IF EXISTS async_pool_warn_proc()') }
         end
 
         def logged(conn)
-          saved = ActiveRecord::Base.logger
+          saved = conn.instance_variable_get(:@logger)
+          saved_base = ActiveRecord::Base.logger
           conn.instance_variable_set(:@logger, ActiveRecord::Base.logger = ActiveSupport::Logger.new(log))
           yield
           log.string
         ensure
-          ActiveRecord::Base.logger = saved
+          ActiveRecord::Base.logger = saved_base
           conn.instance_variable_set(:@logger, saved)
         end
 
@@ -519,7 +520,8 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           'a DO block' => ['from do', "DO $$ BEGIN RAISE WARNING 'from do'; END $$"],
           'CALL'       => ['from call', 'CALL async_pool_warn_proc()'],
         }.each do |name, (message, sql)|
-          it "still logs the SQL warning of #{name} next to the pin warning", :aggregate_failures do
+          it "still logs the SQL warning of #{name} next to the pin warning", :aggregate_failures,
+             procedure: name == 'CALL' do
             ActiveRecord.db_warnings_action = :log
             conn = pool.lease_connection
             output = logged(conn) { conn.execute(sql) }
@@ -529,7 +531,8 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
             expect_released
           end
 
-          it "raises the SQL warning of #{name} as an SQLWarning", :aggregate_failures do
+          it "raises the SQL warning of #{name} as an SQLWarning", :aggregate_failures,
+             procedure: name == 'CALL' do
             ActiveRecord.db_warnings_action = :raise
             conn = pool.lease_connection
 
@@ -537,6 +540,7 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
               expect(error.message).to eq(message)
               expect(error.connection_pool).to eq(pool)
             }
+            expect(conn).to be_raw_pinned
             expect_released
           end
         end
