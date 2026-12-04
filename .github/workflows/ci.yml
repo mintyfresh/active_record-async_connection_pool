@@ -50,7 +50,7 @@ jobs:
           DATABASE_ADAPTER: sqlite3
 
   rspec_postgresql:
-    name: RSpec (PostgreSQL)
+    name: RSpec (PostgreSQL, ${{ matrix.detector }})
     runs-on: ubuntu-latest
 
     services:
@@ -74,6 +74,11 @@ jobs:
           - '3.3.13'
           - '3.4.12'
           - '4.0.10'
+        # The session state detector the specs run under by default. pg_query is in the Gemfile's test group, so
+        # both are available; the detector specs run each regardless.
+        detector:
+          - lexer
+          - pg_query
 
     steps:
       - uses: actions/checkout@v7
@@ -89,6 +94,7 @@ jobs:
         env:
           RAILS_ENV: test
           DATABASE_ADAPTER: postgresql
+          ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR: ${{ matrix.detector }}
           DATABASE: async_connection_pool_test
           DATABASE_URL: postgres://async_connection_pool:async_connection_pool@localhost:5432/async_connection_pool_test
 
