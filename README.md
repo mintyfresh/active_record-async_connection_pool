@@ -174,6 +174,21 @@ Statements run by Rails or the gem themselves (`configure_connection`, resets) a
 
 Statements are split and lexed the way the database does, so quoted text and comments are ignored.
 
+PostgreSQL statements are read by one of two detectors, chosen with
+`ActiveRecord::AsyncConnectionPool.postgresql_detector` (in an initializer) or the
+`ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR` environment variable:
+
+- `:auto` (the default): `:pg_query` when the [pg_query](https://github.com/pganalyze/pg_query) gem can be loaded,
+  `:lexer` otherwise
+- `:pg_query`: PostgreSQL's own parser, through pg_query. If the gem can't be loaded, setting it or setting up a pool
+  raises `ActiveRecord::AsyncConnectionPool::DetectorUnavailableError`
+- `:lexer`: the gem's own lexer, with no dependency
+
+pg_query isn't a dependency of this gem: add `gem 'pg_query'` to your Gemfile to use it. Both detectors detect the forms
+below, but pg_query reads names from the parse tree, so quoted ones (`"pg_advisory_lock"(1)`, `"pg_temp".t`) are
+detected too. SQL pg_query can't parse (syntax newer than its parser) is treated as changing session state, and
+instruments `parse_error`. Results are cached per SQL string (the last 1,000).
+
 PostgreSQL:
 
 - `SET` (but not `SET LOCAL`, `SET TRANSACTION`, `SET CONSTRAINTS`), `RESET`, `set_config(..., false)` (anything but a
@@ -184,6 +199,7 @@ PostgreSQL:
 - `DECLARE ... WITH HOLD`
 - `pg_advisory_lock`, `pg_advisory_lock_shared` and the `pg_try_` forms (not the transaction-scoped `xact` forms)
 - `DO` and `CALL`, whatever they contain
+- not `UNLISTEN`, `DISCARD` or `DEALLOCATE`, which only clear state, nor `NOTIFY`
 
 SQLite:
 
@@ -211,9 +227,9 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
 
 ### Limitations
 
-- Detection reads SQL text only. Functions, triggers, stored procedures and dynamic SQL can change session state
-  invisibly (`SELECT my_function()` that runs a `SET`). Wrap such calls in `pin { }`, or set `reset_on_checkin: true`.
-  PostgreSQL's `DO` and `CALL` and MySQL's `CALL` are always treated as changing state.
+- Detection reads SQL text only, with either PostgreSQL detector. Functions, triggers, stored procedures and dynamic
+  SQL can change session state invisibly (`SELECT my_function()` that runs a `SET`). Wrap such calls in `pin { }`, or
+  set `reset_on_checkin: true`. PostgreSQL's `DO` and `CALL` and MySQL's `CALL` are always treated as changing state.
 - Private in-memory SQLite databases (`:memory:`, `mode=memory` without `cache=shared`) have a single raw connection,
   shared by every fiber. Closing it would delete the database, so a tainted one is kept, and a warning is logged once
   that session state carries over.
@@ -224,8 +240,8 @@ A connection that can't be reset, or is in a transaction or broken, is closed.
   reopened empty.
 - SQLite blocks the thread during a query, so pooling there frees idle fibers' connections but queries don't overlap.
   Trilogy yields during a query. `mysql2` isn't supported.
-- Function calls are matched by their unquoted name: `SELECT "pg_advisory_lock"(1)` (a quoted identifier) and objects
-  created in a quoted `"pg_temp"` schema are not detected.
+- The PostgreSQL lexer matches function calls by their unquoted name: `SELECT "pg_advisory_lock"(1)` (a quoted
+  identifier) and objects created in a quoted `"pg_temp"` schema are not detected. pg_query detects both.
 - On MySQL, Rails' `quote_string` borrows a raw connection (it escapes through the driver).
 - MariaDB's `/*M!...*/` executable comments are lexed as code, as MySQL's `/*!...*/` are. On MySQL proper, `/*M!...*/`
   is an ordinary comment, so detection can read a statement hidden in one as a real statement and a crafted statement
@@ -245,6 +261,7 @@ Instrumented with `ActiveSupport::Notifications`:
 | `unpin.active_record_async_connection_pool`         | `reason`, `connection`   | A lease pin ends                                                 |
 | `wait.active_record_async_connection_pool`          | `wait_time`              | A fiber waits for a raw connection (a block)                     |
 | `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`) | A statement was pinned under `session_state: :pin`               |
+| `parse_error.active_record_async_connection_pool`   | `sql`, `error`           | pg_query couldn't parse SQL, so it counts as session state       |
 
 `reason` is `:explicit` for `pin { }`, and for lease pins `:session_state`, `:raw_connection`, `:advisory_lock`,
 `:pin_connection` (a pinned connection, as in transactional tests) or `:preconnect`.
@@ -313,6 +330,9 @@ $ DATABASE_ADAPTER=postgresql DATABASE=async_connection_pool_test DATABASE_HOST=
 $ DATABASE_ADAPTER=trilogy DATABASE=async_connection_pool_test DATABASE_HOST=127.0.0.1 DATABASE_PORT=3307 \
     DATABASE_USERNAME=async_connection_pool DATABASE_PASSWORD=async_connection_pool bin/rspec
 ```
+
+The PostgreSQL specs run under `:auto` (pg_query, which is in the Gemfile's test group); set
+`ASYNC_CONNECTION_POOL_POSTGRESQL_DETECTOR=lexer` to run them under the lexer. The detector specs run both regardless.
 
 `bin/rspec spec/falcon` runs the gem under a real Falcon server, with 100 open SSE streams and bursts of requests
 sharing two raw connections, then plain Rails and GraphQL endpoints (with and without graphql-ruby's
