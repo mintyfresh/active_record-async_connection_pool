@@ -106,8 +106,8 @@ module ActiveRecord
                     'or set postgresql_detector to :auto or :lexer.'
             end
 
-            # Whether any statement in `sql` leaves state in the session. Never raises: SQL that can't be parsed is
-            # session state, and instruments `parse_error` (once per SQL while it stays cached).
+            # Whether any statement in `sql` leaves state in the session. Never raises: SQL that can't be parsed or
+            # read is session state, and instruments `parse_error` (once per SQL while it stays cached).
             #
             #: (String sql) -> bool
             def session_state?(sql)
@@ -121,23 +121,17 @@ module ActiveRecord
 
           private
 
+            # Any error counts as session state: `PgQuery::ParseError` (an `ArgumentError`, as is the parser refusing
+            # a NUL byte), or a tree this code doesn't expect, as a newer pg_query may build.
+            #
             #: (String sql) -> bool
             def detect(sql)
-              parsed = parse(sql)
-              return true unless parsed
-
+              parsed = PgQuery.parse(sql)
               parsed.tree.stmts.any? { |raw| statement?(raw.stmt) } ||
                 (sql.match?(FUNCTION_HINT) && function_call?(parsed))
-            end
-
-            # `PgQuery::ParseError` is an `ArgumentError`, as is the parser refusing the string (a NUL byte).
-            #
-            #: (String sql) -> untyped
-            def parse(sql)
-              PgQuery.parse(sql)
-            rescue ArgumentError => error
+            rescue StandardError => error
               ActiveSupport::Notifications.instrument(PARSE_ERROR, sql:, error:)
-              nil
+              true
             end
 
             # Whether the statement itself leaves state, by its node type.

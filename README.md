@@ -187,7 +187,7 @@ PostgreSQL statements are read by one of two detectors, chosen with
 pg_query isn't a dependency of this gem: add `gem 'pg_query'` to your Gemfile to use it. Both detectors detect the forms
 below, but pg_query reads names from the parse tree, so quoted ones (`"pg_advisory_lock"(1)`, `"pg_temp".t`) are
 detected too. SQL pg_query can't parse (syntax newer than its parser) is treated as changing session state, and
-instruments `parse_error`. Results are cached per SQL string (the last 1,000).
+instruments `parse_error`, as does any error reading the parse tree. Results are cached per SQL string (the last 1,000).
 
 PostgreSQL:
 
@@ -262,7 +262,7 @@ Instrumented with `ActiveSupport::Notifications`:
 | `unpin.active_record_async_connection_pool`         | `reason`, `connection`   | A lease pin ends                                                 |
 | `wait.active_record_async_connection_pool`          | `wait_time`              | A fiber waits for a raw connection (a block)                     |
 | `session_state.active_record_async_connection_pool` | `sql`, `policy` (`:pin`) | A statement was pinned under `session_state: :pin`               |
-| `parse_error.active_record_async_connection_pool`   | `sql`, `error`           | pg_query couldn't parse SQL, so it counts as session state       |
+| `parse_error.active_record_async_connection_pool`   | `sql`, `error`           | pg_query couldn't parse or read SQL: it counts as session state  |
 
 `reason` is `:explicit` for `pin { }`, and for lease pins `:session_state`, `:raw_connection`, `:advisory_lock`,
 `:pin_connection` (a pinned connection, as in transactional tests) or `:preconnect`.

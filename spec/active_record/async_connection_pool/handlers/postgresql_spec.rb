@@ -261,6 +261,14 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
           expect(detect("SET x.y = 1\0")).to be(true)
           expect(events.size).to eq(1)
         end
+
+        it 'does not raise when reading the tree fails, and counts as session state', :aggregate_failures do
+          allow(described_class::PgQueryDetector).to receive(:statement?).and_raise(NoMethodError, 'unexpected node')
+
+          expect(detect('UPDATE t SET a = 1')).to be(true)
+          expect(events.map { |payload| [payload[:sql], payload[:error].message] })
+            .to eq([['UPDATE t SET a = 1', 'unexpected node']])
+        end
       end
 
       describe 'the cache' do
