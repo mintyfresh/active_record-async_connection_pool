@@ -477,6 +477,71 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
         expect(conn).to be_raw_pinned
       end
 
+      describe 'warnings raised inside a pinned statement' do
+        let(:log) { StringIO.new }
+
+        around(:each) do |example|
+          saved = ActiveRecord.db_warnings_action
+          example.run
+        ensure
+          ActiveRecord.db_warnings_action = saved || :ignore
+        end
+
+        before(:each) do
+          pool.with_connection do |conn|
+            conn.execute(<<~SQL.squish)
+              CREATE OR REPLACE PROCEDURE async_pool_warn_proc() LANGUAGE plpgsql
+              AS $$ BEGIN RAISE WARNING 'from call'; END $$
+            SQL
+          end
+        end
+
+        after(:each) do
+          pool.with_connection { |conn| conn.execute('DROP PROCEDURE IF EXISTS async_pool_warn_proc()') }
+        end
+
+        def logged(conn)
+          saved = ActiveRecord::Base.logger
+          conn.instance_variable_set(:@logger, ActiveRecord::Base.logger = ActiveSupport::Logger.new(log))
+          yield
+          log.string
+        ensure
+          ActiveRecord::Base.logger = saved
+          conn.instance_variable_set(:@logger, saved)
+        end
+
+        def expect_released
+          pool.release_connection
+          expect(raw_pool.stat.values_at(:busy, :pinned)).to eq([0, 0])
+        end
+
+        {
+          'a DO block' => ['from do', "DO $$ BEGIN RAISE WARNING 'from do'; END $$"],
+          'CALL'       => ['from call', 'CALL async_pool_warn_proc()'],
+        }.each do |name, (message, sql)|
+          it "still logs the SQL warning of #{name} next to the pin warning", :aggregate_failures do
+            ActiveRecord.db_warnings_action = :log
+            conn = pool.lease_connection
+            output = logged(conn) { conn.execute(sql) }
+
+            expect(output).to include("[ActiveRecord::SQLWarning] #{message}").and include('leaves state in')
+            expect(conn).to be_raw_pinned
+            expect_released
+          end
+
+          it "raises the SQL warning of #{name} as an SQLWarning", :aggregate_failures do
+            ActiveRecord.db_warnings_action = :raise
+            conn = pool.lease_connection
+
+            expect { conn.execute(sql) }.to raise_error(ActiveRecord::SQLWarning) { |error|
+              expect(error.message).to eq(message)
+              expect(error.connection_pool).to eq(pool)
+            }
+            expect_released
+          end
+        end
+      end
+
       context 'with session_state: :raise' do
         let(:raw_pool_config) { super().merge(session_state: :raise) }
 
