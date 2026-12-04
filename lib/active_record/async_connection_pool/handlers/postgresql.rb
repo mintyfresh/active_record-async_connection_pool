@@ -19,7 +19,7 @@ module ActiveRecord
         UNKNOWN = Object.new.freeze
 
         # Every pattern below needs one of these words, so most statements skip lexing.
-        HINT = /set|listen|prepare|temp|pg_temp|declare|advisory|load|do|call/i
+        HINT = /set|listen|prepare|temp|pg_temp|declare|advisory|load|do|call|discard|deallocate/i
 
         # Matched against the code view, where comments are a space, so `PREPARE/**/p` reads as `PREPARE p`.
         #
@@ -32,11 +32,17 @@ module ActiveRecord
         # Transaction-scoped forms (`SET LOCAL`, `pg_advisory_xact_lock`, `ON COMMIT DROP`, `set_config(..., true)`)
         # end with the transaction, so they are not session state. `set_config` matches unless its third argument is
         # the literal `true`.
+        #
+        # `DISCARD ALL` and `DEALLOCATE` clear state the raw connection's records still list (its statement pool, its
+        # settings), so the raw connection is reset to bring them back in line. Other `DISCARD`s and `UNLISTEN` only
+        # clear what was pinned when it was made.
         SESSION_STATE_CODE_PATTERNS = [
           /\ARESET\b/,
           /\ALISTEN\b/,
           /\APREPARE\s+(?!TRANSACTION\b)/,
           /\ALOAD\b/,
+          /\ADISCARD\s+ALL\b/,
+          /\ADEALLOCATE\b/,
           /\ASET\s+(?!(?:LOCAL|TRANSACTION|CONSTRAINTS)\b(?!\s*\.))/,
           /\A(?:DO|CALL)\b/,
           /\ACREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s(?!.*\bON\s+COMMIT\s+DROP\b)/m,

@@ -28,8 +28,9 @@ module ActiveRecord
           TRANSACTION_SETTINGS = ['TRANSACTION', 'TRANSACTION SNAPSHOT'].freeze
           # `CURSOR_OPT_HOLD` in PostgreSQL's parsenodes.h.
           CURSOR_OPT_HOLD = 0x0020
-          # Statements that always leave state: `DO` and `CALL` run server-side code, whatever it does.
-          ALWAYS = %i[listen_stmt prepare_stmt load_stmt do_stmt call_stmt].freeze
+          # Statements that always leave state: `DO` and `CALL` run server-side code, whatever it does; `DEALLOCATE`
+          # leaves the raw connection's statement pool listing statements that are gone.
+          ALWAYS = %i[listen_stmt prepare_stmt load_stmt do_stmt call_stmt deallocate_stmt].freeze
           # Creating statements besides the `create_*_stmt` ones: aggregates, operators, base types and collations;
           # composite types; views.
           CREATING = %i[define_stmt composite_type_stmt view_stmt].freeze
@@ -151,6 +152,7 @@ module ActiveRecord
               case type
               when :variable_set_stmt then variable_set?(stmt)
               when :declare_cursor_stmt then stmt.options.anybits?(CURSOR_OPT_HOLD)
+              when :discard_stmt then stmt.target == :DISCARD_ALL
               when :create_stmt then temp_relation?(stmt.relation) && stmt.oncommit != :ONCOMMIT_DROP
               when :create_table_as_stmt then temp_into?(stmt.into)
               when :select_stmt then temp_into?(select_into(stmt))

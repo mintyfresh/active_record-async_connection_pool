@@ -96,6 +96,11 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       "CREATE TYPE pg_temp.mood AS ENUM ('a')",
       'CREATE DOMAIN pg_temp.d AS int',
       'CREATE TABLE PG_TEMP.t (c int)',
+      'DISCARD ALL',
+      'discard all',
+      'DEALLOCATE p',
+      'DEALLOCATE PREPARE p',
+      'DEALLOCATE ALL',
     ].each do |sql|
       it "matches #{sql.inspect}" do
         expect(handler.session_state_statement?(sql)).to be(true)
@@ -146,9 +151,9 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
       'SELECT pg_advisory_unlock_all()',
       'UNLISTEN c',
       'UNLISTEN *',
-      'DISCARD ALL',
       'DISCARD TEMP',
-      'DEALLOCATE p',
+      'DISCARD PLANS',
+      'DISCARD SEQUENCES',
       "NOTIFY c, 'SET x.y = 1'",
       "SELECT pg_notify('c', 'LISTEN c')",
       'SELECT 1 /* nested /* SET x.y = 1 */ still a comment */',
@@ -387,6 +392,21 @@ RSpec.describe ActiveRecord::AsyncConnectionPool::Handlers::PostgreSQL do
 
         expect(prepared_statement_names(b).size).to eq(1)
         expect(raw_pool.stat[:connections]).to eq(1)
+      end
+
+      # The raw connection's statement pool would still list the deallocated statements, and DISCARD ALL also
+      # resets the settings recorded for it, so both pin, and the raw connection is reset when the lease ends.
+      ['DEALLOCATE ALL', 'DISCARD ALL'].each do |sql|
+        it "keeps prepared statements working for the next lease after an unpinned #{sql}", :aggregate_failures do
+          widget_query(a)
+          conn = pool.lease_connection
+          conn.execute(sql)
+
+          expect(conn).to be_raw_pinned
+          pool.release_connection
+          expect { widget_query(b) }.not_to raise_error
+          expect(raw_pool.stat[:connections]).to eq(1)
+        end
       end
 
       context 'with a statement limit' do

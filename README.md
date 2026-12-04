@@ -199,7 +199,8 @@ PostgreSQL:
 - `DECLARE ... WITH HOLD`
 - `pg_advisory_lock`, `pg_advisory_lock_shared` and the `pg_try_` forms (not the transaction-scoped `xact` forms)
 - `DO` and `CALL`, whatever they contain
-- not `UNLISTEN`, `DISCARD` or `DEALLOCATE`, which only clear state, nor `NOTIFY`
+- `DISCARD ALL` and `DEALLOCATE`, which leave the gem's records of the session (prepared statements, settings)
+  stale until the raw connection is reset; not `UNLISTEN`, the other `DISCARD`s or `NOTIFY`
 
 SQLite:
 
