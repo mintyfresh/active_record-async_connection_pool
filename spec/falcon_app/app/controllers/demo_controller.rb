@@ -8,8 +8,16 @@ class DemoController < ApplicationController
   SLOW_SECONDS = 0.2
   STREAM_EVENTS = 6
   STREAM_INTERVAL = 0.5
+  # How long a finished stream waits to be released before closing anyway.
+  STREAM_HOLD_LIMIT = 60
 
-  before_action :lease_connection, except: %i[slow work_unleased ping]
+  @streams_released = false
+
+  class << self
+    attr_accessor :streams_released
+  end
+
+  before_action :lease_connection, except: %i[slow work_unleased ping release_streams]
 
   # A query, an outbound HTTP call back into this server, then a different query (so the query cache cannot answer
   # it).
@@ -36,7 +44,13 @@ class DemoController < ApplicationController
     render plain: 'pong'
   end
 
-  # Queries once, then streams server-sent events without touching the database.
+  # Lets the open streams close, once the spec has finished observing them.
+  def release_streams
+    self.class.streams_released = true
+    head :no_content
+  end
+
+  # Queries once, then streams server-sent events without touching the database, and stays open until released.
   def stream
     count = FalconItem.count
 
@@ -47,10 +61,16 @@ class DemoController < ApplicationController
         sleep STREAM_INTERVAL
         events << "id: #{index}\ndata: #{count}\n\n"
       end
+      hold_open
     end
   end
 
 private
+
+  def hold_open
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STREAM_HOLD_LIMIT
+    sleep 0.05 until self.class.streams_released || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+  end
 
   def lease_connection
     ActiveRecord::Base.lease_connection

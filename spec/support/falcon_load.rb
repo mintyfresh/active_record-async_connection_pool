@@ -53,6 +53,8 @@ private
 
     idle_samples = sample_idle(client)
     idle_finished_at = monotonic
+    # The streams stay open past the idle window, however long it took, until released here.
+    request(client, '/release_streams', method: :post)
     streams = stream_tasks.map(&:wait)
     sampler.stop
 
@@ -87,8 +89,8 @@ private
     response&.close
   end
 
-  def request(client, path)
-    response = client.get(path)
+  def request(client, path, method: :get)
+    response = client.public_send(method, path)
     [response.status, response.read]
   ensure
     response&.close
