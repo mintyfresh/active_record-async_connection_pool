@@ -164,7 +164,7 @@ jobs:
       # The sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from setup-ruby, as in the
       # other jobs.
       - name: Set up mise tools
-        uses: jdx/mise-action@v3
+        uses: jdx/mise-action@v5
         with:
           install_args: sqlite
       # Ubuntu 26.04 moved the legacy zone names (EST, ...) from tzdata to tzdata-legacy, and Rails' tests set
@@ -216,7 +216,7 @@ jobs:
       # The PostgreSQL client and sqlite3 CLI from .mise.toml, which the structure dump tests run. Ruby comes from
       # setup-ruby, as in the other jobs.
       - name: Set up mise tools
-        uses: jdx/mise-action@v3
+        uses: jdx/mise-action@v5
         with:
           install_args: postgres sqlite
       # Ubuntu 26.04 moved the legacy zone names (EST, ...) from tzdata to tzdata-legacy, and Rails' tests set
@@ -344,7 +344,7 @@ jobs:
       # Ruby comes from setup-ruby, as in the other jobs.
       - name: Set up mise tools
         if: matrix.mise_tools != ''
-        uses: jdx/mise-action@v3
+        uses: jdx/mise-action@v5
         with:
           install_args: ${{ matrix.mise_tools }}
       - name: Falcon specs
