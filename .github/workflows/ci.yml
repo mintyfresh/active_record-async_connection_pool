@@ -167,6 +167,12 @@ jobs:
         uses: jdx/mise-action@v3
         with:
           install_args: sqlite
+      # Ubuntu 26.04 moved the legacy zone names (EST, ...) from tzdata to tzdata-legacy, and Rails' tests set
+      # Time.zone = "EST". Images without the package are left as they are.
+      - name: Install legacy time zones
+        run: |
+          sudo apt-get update
+          if apt-cache show tzdata-legacy > /dev/null 2>&1; then sudo apt-get install -y tzdata-legacy; fi
       - name: Rails adapter suite
         run: bin/rails-adapter-tests sqlite3
 
@@ -213,6 +219,12 @@ jobs:
         uses: jdx/mise-action@v3
         with:
           install_args: postgres sqlite
+      # Ubuntu 26.04 moved the legacy zone names (EST, ...) from tzdata to tzdata-legacy, and Rails' tests set
+      # Time.zone = "EST". Images without the package are left as they are.
+      - name: Install legacy time zones
+        run: |
+          sudo apt-get update
+          if apt-cache show tzdata-legacy > /dev/null 2>&1; then sudo apt-get install -y tzdata-legacy; fi
       - name: Rails adapter suite
         run: bin/rails-adapter-tests postgresql
 
@@ -250,6 +262,12 @@ jobs:
         with:
           ruby-version: '4.0.10'
           bundler-cache: true
+      # Ubuntu 26.04 moved the legacy zone names (EST, ...) from tzdata to tzdata-legacy, and Rails' tests set
+      # Time.zone = "EST". Images without the package are left as they are.
+      - name: Install legacy time zones
+        run: |
+          sudo apt-get update
+          if apt-cache show tzdata-legacy > /dev/null 2>&1; then sudo apt-get install -y tzdata-legacy; fi
       - name: Rails adapter suite
         run: bin/rails-adapter-tests trilogy
 
